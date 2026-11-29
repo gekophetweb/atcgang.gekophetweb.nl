@@ -20,6 +20,8 @@ ORIG_ARGS=("$@")
 # ---------- settings (override in $ROOT/update.conf) ----------
 WEB_IMAGE_REPO=ghcr.io/gekophetweb/atcgang.gekophetweb.nl
 CHANNEL=main
+CLOUDFLARED_IMAGE_LATEST=cloudflare/cloudflared:latest
+CLOUDFLARED_GOOD=atcgang/cloudflared:last-good # local tag only, for rollback
 HEALTH_URL=https://atcgang.gekophetweb.nl/healthz
 HEALTH_TIMEOUT=120
 KEEP_DUMPS=5
@@ -38,7 +40,8 @@ Usage: update.sh [options]
   (none)               check for a new web image and deploy it
   --force              redeploy even if the image did not change
   --dry-run            show what would happen, change nothing
-  --all                also update db (same Postgres major), cloudflared and backup
+  --all                also update db (same Postgres major) and backup
+                       (cloudflared is checked on every run)
   --tag <sha>          deploy that build instead of the channel tag
   --rollback           go back to the last good image (state/last-good)
   --restore-db <file>  stop web, restore a pg_dump file, start web
@@ -133,6 +136,7 @@ notify() {
 }
 
 web_cid() { dc ps -q web 2>/dev/null | head -n1; }
+cloudflared_cid() { dc ps -q cloudflared 2>/dev/null | head -n1; }
 db_running() { [[ -n $(dc ps -q --status running db 2>/dev/null) ]]; }
 
 running_image_id() {
@@ -165,6 +169,22 @@ wait_healthy() {
     return 1
   fi
 }
+
+# Waits until HEALTH_URL answers through the tunnel (a restarted cloudflared needs a few seconds to connect).
+wait_tunnel() {
+  local deadline=$((SECONDS + HEALTH_TIMEOUT))
+  if [[ -z $HEALTH_URL ]]; then
+    [[ -n $(dc ps -q --status running cloudflared 2>/dev/null) ]]
+    return
+  fi
+  until curl -fsS --max-time 10 -o /dev/null "$HEALTH_URL"; do
+    if ((SECONDS >= deadline)); then log "$HEALTH_URL not reachable ${HEALTH_TIMEOUT}s after restarting cloudflared"; return 1; fi
+    sleep "$POLL_INTERVAL"
+  done
+}
+
+# up_cloudflared <image ref>
+up_cloudflared() { CLOUDFLARED_IMAGE=$1 run dc up -d --no-deps --no-build cloudflared; }
 
 # up_web <image ref> [extra compose up flags]
 up_web() {
@@ -336,6 +356,48 @@ if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   fi
 fi
 
+# ---------- 2b. cloudflared: always the newest release ----------
+# Pull :latest on every run. When it differs from the running image, recreate cloudflared and check the site
+# through the tunnel; on failure go back to the previous image and skip this one until a newer release appears.
+export CLOUDFLARED_IMAGE=$CLOUDFLARED_IMAGE_LATEST
+cf_cid=$(cloudflared_cid)
+if [[ -n $cf_cid ]]; then
+  cf_current=$(docker inspect -f '{{.Image}}' "$cf_cid" 2>/dev/null || true)
+  cf_bad=$(head -n1 "$STATE_DIR/bad-cloudflared" 2>/dev/null || true)
+  if $DRY_RUN; then
+    log "dry-run: would pull $CLOUDFLARED_IMAGE_LATEST and restart cloudflared if it changed"
+    cf_new=$cf_current
+  elif cf_out=$(dc pull -q cloudflared 2>&1); then
+    cf_new=$(local_image_id "$CLOUDFLARED_IMAGE_LATEST")
+  else
+    log "warning: could not pull $CLOUDFLARED_IMAGE_LATEST, keeping the running cloudflared: $cf_out"
+    cf_new=$cf_current
+  fi
+  if [[ -n $cf_bad && $cf_new == "$cf_bad" ]]; then
+    # Known bad release: keep running the previous one (also when other services are re-applied below).
+    [[ -z $(local_image_id "$CLOUDFLARED_GOOD") ]] || export CLOUDFLARED_IMAGE=$CLOUDFLARED_GOOD
+  elif [[ -n $cf_new && -n $cf_current && $cf_new != "$cf_current" ]]; then
+    log "update: cloudflared $(short "$cf_current") -> $(short "$cf_new")"
+    docker tag "$cf_current" "$CLOUDFLARED_GOOD"
+    up_cloudflared "$CLOUDFLARED_IMAGE_LATEST"
+    if wait_tunnel; then
+      rm -f "$STATE_DIR/bad-cloudflared"
+      log "cloudflared OK: $(short "$cf_new")"
+    else
+      printf '%s\n' "$cf_new" >"$STATE_DIR/bad-cloudflared"
+      export CLOUDFLARED_IMAGE=$CLOUDFLARED_GOOD
+      log "rolling back cloudflared to $(short "$cf_current")"
+      if up_cloudflared "$CLOUDFLARED_GOOD" && wait_tunnel; then
+        log "cloudflared rollback OK; $(short "$cf_new") is skipped until a newer release appears"
+        notify "cloudflared update failed, rolled back" "$(short "$cf_new") broke the tunnel; back on $(short "$cf_current")"
+      else
+        notify "SITE DOWN" "cloudflared $(short "$cf_new") and the rollback to $(short "$cf_current") both failed" urgent
+        fail 2 "cloudflared update and rollback failed – the site is probably down"
+      fi
+    fi
+  fi
+fi
+
 # ---------- 3. check for a new image ----------
 TARGET=$WEB_IMAGE_REPO:${TAG:-$CHANNEL}
 current_id=$(running_image_id)
@@ -385,7 +447,7 @@ snapshot_db || fail 4 "database snapshot failed; not updating"
 # ---------- 6. deploy ----------
 if $ALL || $STACK_CHANGED; then
   if $ALL; then
-    run dc pull -q db cloudflared
+    run dc pull -q db
   fi
   run dc build -q --pull backup
   WEB_IMAGE=$WEB_REF run dc up -d --no-build

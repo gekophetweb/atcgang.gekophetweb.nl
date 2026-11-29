@@ -149,11 +149,87 @@ refute() { if "$@"; then echo "expected this to fail: $*" >&2; return 1; fi; }
 @test "--all updates the other services but keeps web on its image" {
   run "$SCRIPT" --all
   [ "$status" -eq 0 ]
-  grep -q "compose.* pull -q db cloudflared" "$FAKE/calls"
+  grep -q "compose.* pull -q db$" "$FAKE/calls"
   grep -q "compose.* build -q --pull backup" "$FAKE/calls"
   grep -q "compose.* up -d --no-build$" "$FAKE/calls"
   grep -qx "$REPO:last-good" "$FAKE/deployed"
   [ "$(cat "$FAKE/running")" = img-old ]
+}
+
+cloudflared_running() { echo img-cf1 >"$FAKE/cf_running"; echo img-cf1 >"$FAKE/cf_registry"; }
+CF=cloudflare/cloudflared:latest
+
+@test "cloudflared: pulled on every run, nothing restarted when unchanged" {
+  cloudflared_running
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  grep -q "compose.* pull -q cloudflared" "$FAKE/calls"
+  [ ! -e "$FAKE/cf_deployed" ]
+}
+
+@test "cloudflared: a new release is deployed without touching web or the db" {
+  cloudflared_running
+  echo img-cf2 >"$FAKE/cf_registry"
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ $output == *"cloudflared OK: img-cf2"* ]]
+  [ "$(cat "$FAKE/cf_running")" = img-cf2 ]
+  grep -qx "$CF" "$FAKE/cf_deployed"
+  [ "$(cat "$FAKE/running")" = img-old ]
+  refute ls "$STATE"/pre-update-*.dump 2>/dev/null
+}
+
+@test "cloudflared: a release that breaks the tunnel is rolled back and skipped" {
+  cloudflared_running
+  echo img-cf2 >"$FAKE/cf_registry"
+  echo img-cf2 >"$FAKE/bad"
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ $output == *"rolling back cloudflared to img-cf1"* ]]
+  [ "$(cat "$FAKE/cf_running")" = img-cf1 ]
+  [ "$(cat "$STATE/bad-cloudflared")" = img-cf2 ]
+  grep -q "cloudflared update failed, rolled back" "$FAKE/notify"
+
+  : >"$FAKE/cf_deployed"
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ ! -s "$FAKE/cf_deployed" ]
+
+  # Re-applying all services keeps the previous cloudflared.
+  run "$SCRIPT" --all
+  [ "$status" -eq 0 ]
+  grep -qx "atcgang/cloudflared:last-good" "$FAKE/cf_applied"
+}
+
+@test "cloudflared: update and rollback both fail: exits 2, urgent notification" {
+  cloudflared_running
+  echo img-cf2 >"$FAKE/cf_registry"
+  touch "$FAKE/curl_fail"
+  run "$SCRIPT"
+  [ "$status" -eq 2 ]
+  grep -q "Priority: urgent" "$FAKE/notify"
+}
+
+@test "cloudflared: pull fails: warns and carries on with web" {
+  cloudflared_running
+  touch "$FAKE/cf_pull_fail"
+  new_release
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ $output == *"could not pull $CF"* ]]
+  [ "$(cat "$FAKE/running")" = img-new ]
+}
+
+@test "cloudflared: --dry-run does not pull or restart it" {
+  cloudflared_running
+  echo img-cf2 >"$FAKE/cf_registry"
+  run "$SCRIPT" --dry-run
+  [ "$status" -eq 0 ]
+  [[ $output == *"would pull $CF"* ]]
+  refute grep -q "pull -q cloudflared" "$FAKE/calls"
+  [ "$(cat "$FAKE/cf_running")" = img-cf1 ]
 }
 
 @test "database snapshot fails: aborts with 4 before deploying" {

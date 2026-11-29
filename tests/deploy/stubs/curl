@@ -7,6 +7,7 @@ case $url in
   http://notify.test/*) printf '%s\n' "$*" >>"$F/notify" ;;
   *)
     [[ -e $F/curl_fail ]] && exit 22
-    grep -qx "$(cat "$F/running" 2>/dev/null)" "$F/bad" 2>/dev/null && exit 22 ;;
+    grep -qx "$(cat "$F/running" 2>/dev/null)" "$F/bad" 2>/dev/null && exit 22
+    grep -qx "$(cat "$F/cf_running" 2>/dev/null)" "$F/bad" 2>/dev/null && exit 22 ;;
 esac
 exit 0

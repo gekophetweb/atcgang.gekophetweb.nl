@@ -65,7 +65,7 @@ A web app where people:
 |---|---|---|
 | `web` | own multi-stage `Dockerfile` (build with pnpm → `node:22-slim` runtime, non-root user) | Listens on `:3000` inside Docker only – **no published ports**. Runs migrations on start. Healthcheck on `/healthz`. |
 | `db` | `postgres:17-alpine` | Only on the `backend` network (`internal: true`), so it can't reach or be reached from the internet. Credentials from `.env`. Volume `pgdata`. |
-| `cloudflared` | `cloudflare/cloudflared` | `tunnel run` with `TUNNEL_TOKEN` from `.env`. Public hostname `atcgang.gekophetweb.nl` → `http://web:3000`. |
+| `cloudflared` | `cloudflare/cloudflared:latest` (not pinned; `update.sh` follows new releases) | `tunnel run` with `TUNNEL_TOKEN` from `.env`. Public hostname `atcgang.gekophetweb.nl` → `http://web:3000`. |
 | `backup` | small cron image with **restic** | Nightly `pg_dump` + `photos` volume → encrypted, deduplicated restic repo **off-site** (Backblaze B2 or Cloudflare R2) plus a second copy on a local disk/NAS; keeps 14 daily + 4 weekly. |
 
 The database being a separate service means it can later move to another machine or a managed Postgres by changing `DATABASE_URL` only.
@@ -121,6 +121,7 @@ A single Bash script on the home server that checks for a new release and deploy
 
 1. **Lock** – `flock -n` on `/var/lock/atcgang-update.lock`; if another run is busy, exit quietly (exit 3).
 2. **Update deploy files** – `git pull --ff-only` in `/opt/atcgang`. If `docker-compose.yml` changed, remember to re-apply all services in step 6.
+   - **cloudflared** – `docker compose pull cloudflared` (`:latest`) on every run. If the image changed: tag the running one `atcgang/cloudflared:last-good`, recreate only `cloudflared`, and wait until `HEALTH_URL` answers through the tunnel. If it doesn't, start `cloudflared` again with `CLOUDFLARED_IMAGE=atcgang/cloudflared:last-good`, record the release in `state/bad-cloudflared` and skip it until a newer one appears (later full `up` runs keep the last-good image too). A failed pull only logs a warning.
 3. **Check for a new image** – `docker compose pull web`, then compare the pulled image ID with the one the running `web` container uses. Same image and no compose change → exit 0, no output.
 4. **Remember the current version** – save the running image's repo digest to `state/last-good`.
 5. **Snapshot the database** – `pg_dump -Fc` via `docker compose exec -T db` into `state/pre-update-<timestamp>.dump`; keep the last 5. Abort the update if the dump fails.
@@ -137,7 +138,7 @@ A single Bash script on the home server that checks for a new release and deploy
 | *(none)* | normal check-and-deploy, as above |
 | `--force` | redeploy even if the image didn't change |
 | `--dry-run` | show what would happen, change nothing |
-| `--all` | also pull and restart `db` (same Postgres major only – the tag is pinned to `17`), `cloudflared` and `backup` |
+| `--all` | also pull and restart `db` (same Postgres major only – the tag is pinned to `17`) and `backup` |
 | `--tag <sha>` | deploy a specific build instead of `:main` |
 | `--rollback` | go back to `state/last-good` |
 | `--restore-db <file>` | stop `web`, restore a dump, start `web` (asks for confirmation unless `--yes`) |
@@ -161,9 +162,9 @@ NOTIFY_URL=
 
 ```
 MAILTO=you@example.com
-# check for a new release every 5 minutes
+# check for a new release (web and cloudflared) every 5 minutes
 */5 * * * *  /opt/atcgang/deploy/update.sh >> /var/log/atcgang/update.log 2>&1
-# weekly: also update Postgres minor version, cloudflared and backup images (Sunday 04:30)
+# weekly: also update Postgres minor version and backup images (Sunday 04:30)
 30 4 * * 0   /opt/atcgang/deploy/update.sh --all >> /var/log/atcgang/update.log 2>&1
 ```
 
