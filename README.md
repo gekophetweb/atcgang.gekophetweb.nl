@@ -112,7 +112,7 @@ The CI workflow publishes `ghcr.io/gekophetweb/atcgang.gekophetweb.nl:main` on e
 1. GitHub → **Settings** → **Developer settings** → **Personal access tokens** → **Tokens (classic)** → **Generate new token**, scope `read:packages` only, no expiry or a long one.
 2. On the server: `echo <token> | docker login ghcr.io -u <github-username> --password-stdin`
 
-Nothing has been published until `develop` is merged into `main` once. To start without CI, build locally on the server instead: `git sparse-checkout disable` (gets the source), then `docker compose build web`.
+To start without the CI image (for example while CI is down), build locally on the server instead: `git sparse-checkout disable` (gets the source), then `docker compose build web`.
 
 ### Step 6: Start it
 
@@ -354,13 +354,14 @@ Deploys are pull-based: the server checks for a new image, so CI never needs acc
 2. On the server, `deploy/update.sh` runs from crontab every 5 minutes. It is silent when nothing changed. When something did, it:
    1. takes a lock, so two runs never overlap;
    2. runs `git pull --ff-only` in `/opt/atcgang`, so changes to `deploy/` and `backup/` arrive too (and re-applies all services if the compose file or `backup/` changed);
-   3. pulls the web image and compares it with the running one;
-   4. remembers the running image as `state/last-good` (and tags it `:last-good`);
-   5. dumps the database to `state/pre-update-<time>.dump` (keeps 5) and stops if that fails;
-   6. starts the new `web` container; it runs migrations on start;
-   7. waits for the container to be healthy, then checks `https://atcgang.gekophetweb.nl/healthz` through the tunnel;
-   8. rolls back to the last good image if that fails, and skips the failed image until a newer one is published;
-   9. removes old unused images and logs the result, plus an optional message to ntfy, Discord or Slack.
+   3. pulls `cloudflare/cloudflared:latest`; if Cloudflare published a new release, it restarts only `cloudflared` and checks the site through the tunnel. If the site is unreachable it goes back to the previous cloudflared image (notifying you) and skips that release until a newer one appears;
+   4. pulls the web image and compares it with the running one;
+   5. remembers the running image as `state/last-good` (and tags it `:last-good`);
+   6. dumps the database to `state/pre-update-<time>.dump` (keeps 5) and stops if that fails;
+   7. starts the new `web` container; it runs migrations on start;
+   8. waits for the container to be healthy, then checks `https://atcgang.gekophetweb.nl/healthz` through the tunnel;
+   9. rolls back to the last good image if that fails, and skips the failed image until a newer one is published;
+   10. removes old unused images and logs the result, plus an optional message to ntfy, Discord or Slack.
 
    The database is never restored automatically. Migrations therefore only *add* columns and tables; removing old ones waits for a later release, so the previous image keeps working after a rollback.
 
@@ -378,9 +379,9 @@ crontab -e
 
 ```
 MAILTO=you@example.com
-# check for a new release every 5 minutes
+# check for a new release (web and cloudflared) every 5 minutes
 */5 * * * *  /opt/atcgang/deploy/update.sh >> /var/log/atcgang/update.log 2>&1
-# weekly: also update the Postgres minor version, cloudflared and the backup image (Sunday 04:30)
+# weekly: also update the Postgres minor version and the backup image (Sunday 04:30)
 30 4 * * 0   /opt/atcgang/deploy/update.sh --all >> /var/log/atcgang/update.log 2>&1
 ```
 
@@ -395,7 +396,7 @@ With the output going to the log file, cron only mails you if the script itself 
 | `deploy/update.sh --force` | redeploy even if the image did not change |
 | `deploy/update.sh --tag <sha>` | deploy a specific build (full commit sha) |
 | `deploy/update.sh --rollback` | go back to the last good image (and skip the current one) |
-| `deploy/update.sh --all` | also update `db` (stays on Postgres 17), `cloudflared` (pinned in `deploy/docker-compose.yml`; bump the tag there to upgrade) and `backup` |
+| `deploy/update.sh --all` | also update `db` (stays on Postgres 17) and `backup` (`cloudflared` is checked on every run) |
 | `deploy/update.sh --restore-db state/pre-update-<time>.dump` | stop `web`, restore that dump, start `web`; asks first (or add `--yes`) and dumps the current database beforehand |
 
 Exit codes: `0` nothing to do or deployed · `1` deploy failed, rolled back · `2` deploy and rollback failed, the site is probably down · `3` another run is busy · `4` setup problem (no `.env`, no Docker, `git pull` cannot fast-forward, database dump failed). See what happened: `tail -n 50 /var/log/atcgang/update.log`.

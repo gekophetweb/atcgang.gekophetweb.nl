@@ -2,7 +2,9 @@
 # Fake docker for tests/deploy/update.bats. State lives in $FAKE:
 #   registry[-<tag>]  image id the registry serves     running  image id of the web container (empty = none)
 #   locals            "ref id" lines of local images   bad      image ids that turn unhealthy
-#   db_down, dump_fail, pull_fail                      flags
+#   cf_running, cf_registry  cloudflared container image / what :latest serves (no cf_running = not running)
+#   cf_deployed  images cloudflared was recreated with   cf_applied  CLOUDFLARED_IMAGE of full `up` runs
+#   db_down, dump_fail, pull_fail, cf_pull_fail        flags
 F=${FAKE:?}
 echo "docker $*" >>"$F/calls"
 
@@ -26,6 +28,8 @@ if [[ $1 == compose ]]; then
     ps)
       if [[ $last == web ]]; then
         [[ -s $F/running && ! -e $F/web_stopped ]] && echo cid-web
+      elif [[ $last == cloudflared ]]; then
+        [[ -s $F/cf_running ]] && echo cid-cf
       else
         [[ -e $F/db_down ]] || echo cid-db
       fi ;;
@@ -35,8 +39,20 @@ if [[ $1 == compose ]]; then
         tag=${WEB_IMAGE##*:}
         id=$(cat "$F/registry-$tag" 2>/dev/null || cat "$F/registry")
         echo "$WEB_IMAGE $id" >>"$F/locals"
+      fi
+      if [[ " $* " == *" cloudflared "* ]]; then
+        [[ -e $F/cf_pull_fail ]] && { echo "pull failed" >&2; exit 1; }
+        echo "$CLOUDFLARED_IMAGE $(cat "$F/cf_registry")" >>"$F/locals"
       fi ;;
     up)
+      if [[ $last == cloudflared ]]; then
+        id=$(lookup "$CLOUDFLARED_IMAGE")
+        [[ -n $id ]] || { echo "no such image: $CLOUDFLARED_IMAGE" >&2; exit 1; }
+        echo "$id" >"$F/cf_running"
+        echo "$CLOUDFLARED_IMAGE" >>"$F/cf_deployed"
+        exit 0
+      fi
+      [[ $last != web ]] && echo "${CLOUDFLARED_IMAGE:-}" >>"$F/cf_applied"
       id=$(lookup "$WEB_IMAGE")
       [[ -n $id ]] || { echo "no such image: $WEB_IMAGE" >&2; exit 1; }
       echo "$id" >"$F/running"
@@ -55,7 +71,7 @@ fi
 
 case $1 in
   inspect) # inspect -f FORMAT container
-    id=$(running)
+    if [[ $4 == cid-cf ]]; then id=$(cat "$F/cf_running"); else id=$(running); fi
     case $3 in
       *.State.Health*) if is_bad "$id"; then echo unhealthy; else echo healthy; fi ;;
       *.Image*) echo "$id" ;;
