@@ -10,6 +10,8 @@ import type { Storage } from "./lib/storage.js";
 import type { Jobs } from "./lib/jobs.js";
 import type { AppNotifier } from "./domain/notifications.js";
 import type { SettingsStore } from "./settings.js";
+import type { Gcal } from "./gcal/service.js";
+import { gcalRoutes } from "./routes/gcal.js";
 import { photoApiRoutes, photoFileRoutes } from "./routes/photos.js";
 import { mcpRoutes } from "./mcp/route.js";
 import { accountRoutes } from "./routes/account.js";
@@ -28,6 +30,7 @@ export interface AppDeps {
   storage: Storage;
   jobs: Jobs;
   notify: AppNotifier;
+  gcal: Gcal;
 }
 
 
@@ -73,6 +76,7 @@ export function createApp(deps: AppDeps) {
   app.route("/api", peopleRoutes(deps));
   app.route("/api", photoApiRoutes(deps));
   app.route("/api", accountRoutes(deps));
+  app.route("/api", gcalRoutes(deps));
 
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 

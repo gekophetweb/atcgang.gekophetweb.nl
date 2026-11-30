@@ -1,6 +1,6 @@
 import { PgBoss } from "pg-boss";
 
-export type JobName = "thumbnails" | "tag-emails" | "account-deletion" | "disk-check";
+export type JobName = "thumbnails" | "tag-emails" | "account-deletion" | "disk-check" | "gcal-sync" | "gcal-sync-all";
 type Handler = (data: Record<string, unknown>) => Promise<void>;
 
 export interface SendOpts {
