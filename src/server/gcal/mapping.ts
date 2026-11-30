@@ -53,7 +53,11 @@ export function fromEvent(e: GEvent, timeZone: string, current?: MappedFields): 
     : e.start?.date
       ? zonedMidnight(e.start.date, timeZone)
       : (current?.startsAt ?? new Date(NaN));
-  const endsAt = e.end?.dateTime ? new Date(e.end.dateTime) : null;
+  let endsAt = e.end?.dateTime ? new Date(e.end.dateTime) : null;
+  // A concert without an end is pushed with the default length; that end is ours, not the user's.
+  if (current && current.endsAt === null && endsAt?.getTime() === startsAt.getTime() + DEFAULT_LENGTH_MS) {
+    endsAt = null;
+  }
 
   return {
     artist,

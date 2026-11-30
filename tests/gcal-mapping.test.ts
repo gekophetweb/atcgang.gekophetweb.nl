@@ -100,6 +100,17 @@ describe("fromEvent", () => {
     expect(m.endsAt?.toISOString()).toBe("2026-12-05T22:00:00.000Z");
   });
 
+  it("keeps endsAt null when the end is the pushed default of start + 3 h", () => {
+    const current = concert({ endsAt: null });
+    const pushed = toEventBody(current, "https://x", TZ);
+    expect(fromEvent(event(pushed), TZ, current).endsAt).toBeNull();
+    const longer = { ...pushed, end: { dateTime: "2026-12-05T23:00:00.000Z" } };
+    expect(fromEvent(event(longer), TZ, current).endsAt?.toISOString()).toBe("2026-12-05T23:00:00.000Z");
+    const set = concert({ endsAt: new Date("2026-12-05T21:00:00.000Z") });
+    expect(fromEvent(event(pushed), TZ, set).endsAt?.toISOString()).toBe("2026-12-05T22:00:00.000Z");
+    expect(fromEvent(event(pushed), TZ).endsAt?.toISOString()).toBe("2026-12-05T22:00:00.000Z");
+  });
+
   it("maps all-day events to local midnight with no end", () => {
     const m = fromEvent(event({ summary: "A", start: { date: "2026-12-05" }, end: { date: "2026-12-06" } }), TZ);
     expect(m.startsAt.toISOString()).toBe("2026-12-04T23:00:00.000Z");
