@@ -1,11 +1,11 @@
-import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
 import { gcalConnections, gcalLinks } from "../db/schema.js";
 import type { Jobs } from "../lib/jobs.js";
 import { decrypt, encrypt, ssoReady, type SettingsStore } from "../settings.js";
-import { GoogleAuthError, GoogleNotFoundError, type GCalendar, type GoogleCalendarApi, type OAuthClient } from "./google.js";
+import { GCAL_SCOPES, GoogleAuthError, GoogleNotFoundError, type GCalendar, type GoogleCalendarApi, type OAuthClient } from "./google.js";
 
 export interface GcalDeps {
   db: Db;
@@ -25,10 +25,11 @@ export interface GcalStatusView {
     calendarName: string | null;
     lastSyncedAt: string | null;
     lastError: string | null;
+    /** A calendar move that didn't finish: only finishing it (or disconnecting) is allowed. */
+    movingTo: { id: string; name: string } | null;
   };
 }
 
-const EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events";
 const REFRESH_MARGIN_MS = 60_000;
 const SYNC_DEBOUNCE_MS = 5000;
 
@@ -99,6 +100,7 @@ export async function statusView(d: GcalDeps, userId: string): Promise<GcalStatu
       calendarName: row.calendarName,
       lastSyncedAt: row.lastSyncedAt?.toISOString() ?? null,
       lastError: row.lastError,
+      movingTo: row.movingTo ? { id: row.movingTo, name: row.movingToName ?? row.movingTo } : null,
     },
   };
 }
@@ -107,7 +109,8 @@ export async function completeOAuth(d: GcalDeps, userId: string, code: string): 
   const client = oauthClient(d);
   if (!client) throw new GoogleAuthError("Google sign-in is not configured");
   const tokens = await d.google.exchangeCode(client, code);
-  if (!tokens.scope.split(" ").includes(EVENTS_SCOPE)) throw new GoogleAuthError("Calendar access was not granted");
+  const granted = tokens.scope.split(" ");
+  if (!GCAL_SCOPES.every((s) => granted.includes(s))) throw new GoogleAuthError("Calendar access was not granted");
   const secret = d.config.BETTER_AUTH_SECRET;
   const existing = await find(d, userId);
   const refreshToken = tokens.refreshToken ?? (existing ? decrypt(secret, existing.refreshToken) : undefined);
@@ -117,7 +120,8 @@ export async function completeOAuth(d: GcalDeps, userId: string, code: string): 
     refreshToken: encrypt(secret, refreshToken),
     accessTokenExpiresAt: tokens.expiresAt,
     scope: tokens.scope,
-    status: existing?.calendarId ? ("active" as const) : ("pending" as const),
+    // A connection paused by an unfinished calendar move stays paused until the move is finished.
+    status: existing?.calendarId && existing.status !== "pending" ? ("active" as const) : ("pending" as const),
     lastError: null,
     reconnectNotifiedAt: null,
   };
@@ -126,7 +130,7 @@ export async function completeOAuth(d: GcalDeps, userId: string, code: string): 
     .values({ userId, ...values })
     .onConflictDoUpdate({ target: gcalConnections.userId, set: values });
   // A reconnect picks up where it left off.
-  if (existing?.calendarId) await touchUsers(d, [userId]);
+  if (values.status === "active") await touchUsers(d, [userId]);
 }
 
 /** A valid access token, refreshed first when it has under a minute left. */
@@ -171,10 +175,27 @@ export async function chooseCalendar(d: GcalDeps, userId: string, calendarId: st
 
 async function switchCalendar(d: GcalDeps, userId: string, token: string, cal: GCalendar): Promise<void> {
   const row = await find(d, userId);
-  if (row?.calendarId && row.calendarId !== cal.id) await leaveCalendar(d, row, token, cal.id);
+  // Part of the events is in each calendar: syncing either one would take the others as deleted.
+  if (row?.movingTo && row.movingTo !== cal.id) {
+    throw new HTTPException(409, { message: `Finish moving to ${row.movingToName ?? row.movingTo} first, or disconnect.` });
+  }
+  // Two accounts syncing one calendar would import each other's concerts.
+  const [taken] = await d.db
+    .select({ userId: gcalConnections.userId })
+    .from(gcalConnections)
+    .where(
+      and(
+        ne(gcalConnections.userId, userId),
+        or(eq(gcalConnections.calendarId, cal.id), eq(gcalConnections.movingTo, cal.id)),
+      ),
+    );
+  if (taken) throw new HTTPException(409, { message: "Another ATC Gang account already syncs with this calendar." });
+  if (row?.calendarId && row.calendarId !== cal.id) await leaveCalendar(d, row, token, cal);
   await d.db
     .update(gcalConnections)
     .set({
+      movingTo: null,
+      movingToName: null,
       calendarId: cal.id,
       calendarName: cal.summary,
       timeZone: cal.timeZone,
@@ -187,17 +208,24 @@ async function switchCalendar(d: GcalDeps, userId: string, token: string, cal: G
 }
 
 /**
- * Moves the user's linked events from the old calendar to the new one. Links the user removed, links of
- * events that are gone and every link of an unreachable calendar are deleted: the next sync re-pushes what
- * is still in scope and matching keeps that from duplicating anything the new calendar already has.
+ * Moves the user's linked events from the old calendar to the new one. Links of events that are gone and
+ * every link of an unreachable calendar are deleted: the next sync re-pushes what is still in scope and
+ * matching keeps that from duplicating anything the new calendar already has. Links the user removed stay
+ * as they are, so those concerts are not pushed to the new calendar either.
  */
-async function leaveCalendar(d: GcalDeps, row: Connection, token: string, destinationId: string): Promise<void> {
+async function leaveCalendar(d: GcalDeps, row: Connection, token: string, destination: GCalendar): Promise<void> {
+  const destinationId = destination.id;
   const links = await d.db.select().from(gcalLinks).where(eq(gcalLinks.userId, row.userId));
   const reachable = row.status !== "calendar_unavailable";
-  // Sync only runs for active connections: pausing it keeps pull from seeing moved events as deleted.
-  await d.db.update(gcalConnections).set({ status: "pending" }).where(eq(gcalConnections.userId, row.userId));
+  // Sync only runs for active connections: pausing it keeps pull from seeing moved events as deleted. The
+  // destination is remembered until the move finishes, and nothing else may be picked until then.
+  await d.db
+    .update(gcalConnections)
+    .set({ status: "pending", movingTo: destinationId, movingToName: destination.summary })
+    .where(eq(gcalConnections.userId, row.userId));
   for (const link of links) {
-    if (reachable && !link.removedByUser) {
+    if (link.removedByUser) continue;
+    if (reachable) {
       try {
         const ev = await d.google.moveEvent(token, row.calendarId!, link.eventId, destinationId);
         await d.db.update(gcalLinks).set({ etag: ev.etag }).where(eq(gcalLinks.id, link.id));

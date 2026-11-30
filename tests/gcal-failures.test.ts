@@ -69,15 +69,17 @@ describe("google calendar change calendar", () => {
     expect((await conn(anna)).calendarId).toBe("cal2");
   });
 
-  it("deletes removed-by-user links instead of moving them", async () => {
+  it("keeps removed-by-user links without moving them, so they are not pushed again", async () => {
     const anna = await connectedUser("anna@example.com");
     await create(anna);
     await sync(anna);
     await s.db.update(gcalLinks).set({ removedByUser: true });
 
-    await anna.api.put("/api/gcal/calendar", { calendarId: "cal2" });
-    expect(await links()).toHaveLength(0);
+    expect((await anna.api.put("/api/gcal/calendar", { calendarId: "cal2" })).status).toBe(200);
+    expect(await links()).toMatchObject([{ removedByUser: true }]);
     expect(fake.calls).not.toContain("moveEvent");
+    await sync(anna);
+    expect(fake.events("cal2")).toHaveLength(0);
   });
 
   it("imports what the new calendar already has without duplicating", async () => {
@@ -389,5 +391,61 @@ describe("google calendar sync lease", () => {
     const anna = await connectedUser("anna@example.com");
     expect((await anna.api.put("/api/gcal/calendar", { calendarId: "cal2" })).status).toBe(200);
     expect((await conn(anna)).syncingUntil).toBeNull();
+  });
+});
+
+describe("google calendar interrupted move", () => {
+  /** Connects anna on cal1 with two synced concerts and moves to cal2, failing after the first event. */
+  async function interruptedMove() {
+    const anna = await connectedUser("anna@example.com");
+    await create(anna, { artist: "Muse" });
+    await create(anna, { artist: "Coldplay" });
+    await sync(anna);
+    const original = fake.moveEvent.bind(fake);
+    let n = 0;
+    fake.moveEvent = async (...a) => {
+      if (++n === 2) throw new Error("boom");
+      return original(...a);
+    };
+    try {
+      expect((await anna.api.put("/api/gcal/calendar", { calendarId: "cal2" })).status).toBe(502);
+    } finally {
+      fake.moveEvent = original;
+    }
+    return anna;
+  }
+
+  it("shows the unfinished move and refuses another calendar until it is finished", async () => {
+    const anna = await interruptedMove();
+    const view = await (await anna.api.get("/api/gcal")).json();
+    expect(view.connection).toMatchObject({ status: "pending", calendarId: "cal1", movingTo: { id: "cal2", name: "cal2" } });
+
+    const res = await anna.api.put("/api/gcal/calendar", { calendarId: "cal1" });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "Finish moving to cal2 first, or disconnect." });
+    expect(await conn(anna)).toMatchObject({ status: "pending", calendarId: "cal1", movingTo: "cal2" });
+    await sync(anna);
+    expect((await s.db.select().from(concerts)).map((c) => c.status)).toEqual(["planned", "planned"]);
+  });
+
+  it("finishing the move cancels nothing and leaves each event once in the new calendar", async () => {
+    const anna = await interruptedMove();
+    const res = await anna.api.put("/api/gcal/calendar", { calendarId: "cal2" });
+    expect(res.status).toBe(200);
+    expect((await res.json()).connection).toMatchObject({ status: "active", calendarId: "cal2", movingTo: null });
+    await sync(anna);
+    await sync(anna);
+    expect((await s.db.select().from(concerts)).map((c) => c.status)).toEqual(["planned", "planned"]);
+    expect(fake.events("cal2").map((e) => e.summary).sort()).toEqual(["Coldplay", "Muse"]);
+    expect(fake.events("cal1")).toHaveLength(0);
+    expect(await links()).toHaveLength(2);
+  });
+
+  it("a reconnect during an unfinished move stays pending", async () => {
+    const anna = await interruptedMove();
+    expect((await connect(s, anna, "again")).headers.get("location")).toBe("/settings?gcal=connected");
+    expect(await conn(anna)).toMatchObject({ status: "pending", calendarId: "cal1", movingTo: "cal2" });
+    await sync(anna);
+    expect((await s.db.select().from(concerts)).map((c) => c.status)).toEqual(["planned", "planned"]);
   });
 });

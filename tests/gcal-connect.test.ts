@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { gcalConnections, gcalLinks } from "../src/server/db/schema.js";
 import { decrypt } from "../src/server/settings.js";
-import { GoogleAuthError } from "../src/server/gcal/google.js";
+import { GCAL_SCOPES, GoogleAuthError } from "../src/server/gcal/google.js";
 import { FakeGoogleCalendar } from "./fakes/google-calendar.js";
 import { connect as connectGcal, gcalCallback, startConnect } from "./gcal-helpers.js";
 import { resetDb, testServices, user } from "./helpers.js";
@@ -170,5 +170,37 @@ describe("google calendar connection", () => {
     await connect(anna);
     expect((await anna.api.put("/api/gcal/calendar", { calendarId: "nope" })).status).toBe(400);
     expect((await status(anna)).connection.status).toBe("pending");
+  });
+
+  for (const missing of GCAL_SCOPES) {
+    it(`a grant without ${missing.split("/").pop()} is not connected`, async () => {
+      const anna = await user(s, "anna@example.com");
+      const original = fake.exchangeCode.bind(fake);
+      fake.exchangeCode = async (c, code) => {
+        const t = await original(c, code);
+        return { ...t, scope: GCAL_SCOPES.filter((x) => x !== missing).join(" ") };
+      };
+      try {
+        const res = await connect(anna);
+        expect(res.headers.get("location")).toBe("/settings?gcal=error");
+      } finally {
+        fake.exchangeCode = original;
+      }
+      expect((await status(anna)).connection).toBeNull();
+    });
+  }
+
+  it("a calendar another account already syncs with is refused", async () => {
+    const anna = await user(s, "anna@example.com");
+    const bob = await user(s, "bob@example.com");
+    await connect(anna);
+    expect((await anna.api.put("/api/gcal/calendar", { calendarId: "work" })).status).toBe(200);
+    await connect(bob);
+    const res = await bob.api.put("/api/gcal/calendar", { calendarId: "work" });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "Another ATC Gang account already syncs with this calendar." });
+    expect((await status(bob)).connection).toMatchObject({ status: "pending", calendarId: null });
+    // Anna can pick her own calendar again.
+    expect((await anna.api.put("/api/gcal/calendar", { calendarId: "work" })).status).toBe(200);
   });
 });
