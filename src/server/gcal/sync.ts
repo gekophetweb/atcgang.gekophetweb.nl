@@ -90,6 +90,8 @@ interface PullState {
   mine: Map<string, Mine>;
   byEvent: Map<string, Link>;
   byConcert: Map<string, Link>;
+  /** Events this run deleted or moved a link away from; a later item for them in the same listing is stale. */
+  gone: Set<string>;
 }
 
 /** Pulls Google → app: imports, matches and updates concerts from the calendar's changes since the last pull. */
@@ -109,6 +111,7 @@ export async function pull(d: GcalDeps, conn: Connection, token: string, now: Da
     mine: new Map(rows.map((r) => [r.c.id, r])),
     byEvent: new Map(links.map((l) => [l.eventId, l])),
     byConcert: new Map(links.filter((l) => l.concertId).map((l) => [l.concertId!, l])),
+    gone: new Set(),
   };
 
   let nextSyncToken: string | undefined;
@@ -138,6 +141,7 @@ async function readPages(st: PullState, syncToken: string | undefined): Promise<
 
 async function pullEvent(st: PullState, ev: GEvent): Promise<void> {
   if (ev.eventType && ev.eventType !== "default") return;
+  if (st.gone.has(ev.id)) return;
   const link = st.byEvent.get(ev.id);
   if (ev.status === "cancelled") {
     if (link) await pullDeleted(st, ev, link);
@@ -181,8 +185,11 @@ async function pullDeleted(st: PullState, ev: GEvent, link: Link): Promise<void>
 }
 
 async function pullChanged(st: PullState, ev: GEvent, link: Link): Promise<void> {
-  if (link.removedByUser || ev.etag === link.etag) return;
+  // Unchanged since our last write (or since the user removed it).
+  if (ev.etag === link.etag) return;
   const m = link.concertId ? st.mine.get(link.concertId) : undefined;
+  // The user restored an event they had deleted: it syncs again.
+  if (link.removedByUser) return m && matchable(m) ? take(st, m, ev) : undefined;
   // The concert is gone or no longer mine: reconcile removes the event.
   if (!m) return;
   // Invited concerts are one-way: the app version overwrites the event.
@@ -197,29 +204,29 @@ async function pullChanged(st: PullState, ev: GEvent, link: Link): Promise<void>
 }
 
 /** The link values for an event taken over by a concert: an owned one keeps the event, an invited one rewrites it. */
-const linkValues = (m: Mine, ev: GEvent) => ({ eventId: ev.id, etag: ev.etag, appHash: m.role === "owner" ? mappedHash(m.c) : "" });
+const linkValues = (m: Mine, ev: GEvent) => ({
+  eventId: ev.id,
+  etag: ev.etag,
+  appHash: m.role === "owner" ? mappedHash(m.c) : "",
+  removedByUser: false,
+});
 
 async function pullNew(st: PullState, ev: GEvent): Promise<void> {
   const { d, conn, tz } = st;
   const marked = ev.extendedProperties?.private?.atcgangConcertId;
   const ours = marked ? st.mine.get(marked) : undefined;
-  if (ours && matchable(ours)) {
-    const existing = st.byConcert.get(ours.c.id);
-    if (!existing) return insertLink(st, ours, ev);
-    // Our event for a concert already linked to another one (say, a reconcile that stopped before saving the
-    // link): this one takes over and the other, also ours, goes.
-    await setLink(st, existing, linkValues(await revive(st, ours), ev));
-    await d.google.deleteEvent(st.token, conn.calendarId!, existing.eventId).catch(() => undefined);
-    return;
-  }
+  if (ours && matchable(ours)) return take(st, ours, ev);
 
   const mapped = fromEvent(ev, tz);
   const key = sameConcertKey(eventArtist(ev.summary ?? ""), mapped.startsAt, tz);
   const matches = [...st.mine.values()].filter(
-    (m) => matchable(m) && !st.byConcert.has(m.c.id) && sameConcertKey(m.c.artist, m.c.startsAt, tz) === key,
+    (m) =>
+      matchable(m) &&
+      (st.byConcert.get(m.c.id)?.removedByUser ?? true) &&
+      sameConcertKey(m.c.artist, m.c.startsAt, tz) === key,
   );
   const match = matches.find((m) => m.role !== "owner") ?? matches[0];
-  if (match) return insertLink(st, match, ev);
+  if (match) return take(st, match, ev);
 
   const imported = await d.db.transaction(async (tx) => {
     const [c] = await tx
@@ -265,10 +272,23 @@ async function touchOtherMembers(st: PullState, concertId: string): Promise<void
   await touchUsers(st.d, others.map((o) => o.userId));
 }
 
-async function insertLink(st: PullState, m: Mine, ev: GEvent): Promise<void> {
-  const [row] = await st.d.db
-    .insert(gcalLinks)
-    .values({ userId: st.conn.userId, concertId: m.c.id, ...linkValues(await revive(st, m), ev) })
-    .returning();
-  remember(st, undefined, row!);
+/**
+ * Links the event to the concert (reviving it when needed), creating the link or pointing the concert's
+ * existing one at this event. An event the existing link pointed to before is ours and goes, unless the user
+ * deleted it already (removed by user).
+ */
+async function take(st: PullState, m: Mine, ev: GEvent): Promise<void> {
+  const values = linkValues(await revive(st, m), ev);
+  const existing = st.byConcert.get(m.c.id);
+  if (!existing) {
+    const [row] = await st.d.db.insert(gcalLinks).values({ userId: st.conn.userId, concertId: m.c.id, ...values }).returning();
+    return remember(st, undefined, row!);
+  }
+  await setLink(st, existing, values);
+  if (existing.eventId === ev.id) return;
+  // Say, a reconcile that stopped before saving the link, or a copy of our event: this one takes over.
+  st.gone.add(existing.eventId);
+  if (!existing.removedByUser) {
+    await st.d.google.deleteEvent(st.token, st.conn.calendarId!, existing.eventId).catch(() => undefined);
+  }
 }

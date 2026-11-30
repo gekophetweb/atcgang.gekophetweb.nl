@@ -83,6 +83,20 @@ async function withTwoPages(pageError: Error, run: () => Promise<unknown>) {
   }
 }
 
+/** Lists events in reverse order while `run` runs. */
+async function withReversedListing(run: () => Promise<unknown>) {
+  const original = fake.listEvents.bind(fake);
+  fake.listEvents = async (token, calendarId, p) => {
+    const page = await original(token, calendarId, p);
+    return { ...page, items: [...page.items].reverse() };
+  };
+  try {
+    await run();
+  } finally {
+    fake.listEvents = original;
+  }
+}
+
 describe("google calendar pull", () => {
   it("imports a new event as an owned concert", async () => {
     const anna = await connectedUser("anna@example.com");
@@ -375,6 +389,71 @@ describe("google calendar pull", () => {
     await sync(anna);
     expect(s.jobs.queue.map((j) => [j.name, j.data.userId, j.key])).toEqual([["gcal-sync", bob.id, `gcal:${bob.id}`]]);
     expect(s.jobs.queue[0]!.runAt).toBeGreaterThan(Date.now());
+  });
+
+  for (const order of ["listing order", "reversed listing"]) {
+    it(`two events carrying our id in one listing settle on one (${order})`, async () => {
+      const anna = await connectedUser("anna@example.com");
+      const c = await create(anna, { artist: "Muse" });
+      await sync(anna);
+      const [first] = events();
+      const copy = fake.userAdds("cal", { ...first!, id: undefined });
+      fake.expireSyncTokens();
+      const run = () => sync(anna);
+      await (order === "reversed listing" ? withReversedListing(run) : run());
+      await sync(anna);
+      expect(await list(anna)).toMatchObject([{ id: c.id, status: "planned" }]);
+      expect(events().map((e) => e.id)).toEqual([copy.id]);
+      expect(await links()).toMatchObject([{ concertId: c.id, eventId: copy.id, removedByUser: false }]);
+    });
+  }
+
+  it("re-adding a removed past owned event on the same day syncs it again", async () => {
+    const anna = await connectedUser("anna@example.com");
+    const c = await create(anna, { artist: "Muse", startsAt: "2024-06-01T19:00:00Z", status: "attended" });
+    await sync(anna);
+    fake.userDeletes("cal", events()[0]!.id);
+    await sync(anna);
+    const again = fake.userAdds("cal", { summary: "muse", ...timed("2024-06-01T18:00:00Z") });
+    await sync(anna);
+    expect(await list(anna)).toMatchObject([{ id: c.id, status: "attended" }]);
+    expect(await links()).toMatchObject([{ concertId: c.id, eventId: again.id, removedByUser: false }]);
+    expect((await anna.api.patch(`/api/concerts/${c.id}`, { notes: "great show" })).status).toBe(200);
+    await sync(anna);
+    expect(events()).toMatchObject([{ id: again.id, description: "great show" }]);
+  });
+
+  it("re-adding a removed past owned event with our id syncs it again", async () => {
+    const anna = await connectedUser("anna@example.com");
+    const c = await create(anna, { artist: "Muse", startsAt: "2024-06-01T19:00:00Z", status: "attended" });
+    await sync(anna);
+    const [old] = events();
+    fake.userDeletes("cal", old!.id);
+    await sync(anna);
+    const again = fake.userAdds("cal", { ...old!, id: undefined });
+    await sync(anna);
+    expect(await list(anna)).toMatchObject([{ id: c.id, status: "attended" }]);
+    expect(await links()).toMatchObject([{ concertId: c.id, eventId: again.id, removedByUser: false }]);
+    expect((await anna.api.patch(`/api/concerts/${c.id}`, { notes: "great show" })).status).toBe(200);
+    await sync(anna);
+    expect(events()).toMatchObject([{ id: again.id, description: "great show" }]);
+  });
+
+  it("restoring a removed invited concert's event resumes syncing with the app version", async () => {
+    const anna = await connectedUser("anna@example.com");
+    const bob = await user(s, "bob@example.com");
+    const c = await create(bob, { artist: "Muse" });
+    await inviteAndAccept(bob, anna, c.id);
+    await sync(anna);
+    const [old] = events();
+    fake.userDeletes("cal", old!.id);
+    await sync(anna);
+    expect(await links()).toMatchObject([{ removedByUser: true }]);
+    fake.userAdds("cal", { ...old!, status: "confirmed", location: "Paradiso, Amsterdam" });
+    await sync(anna);
+    expect(await links()).toMatchObject([{ concertId: c.id, eventId: old!.id, removedByUser: false }]);
+    expect(events()).toMatchObject([{ id: old!.id, location: "Ziggo Dome, Amsterdam, NL" }]);
+    expect((await list(anna))[0]!.venue).toBe("Ziggo Dome");
   });
 
   it("expired sync token falls back to full read without duplicates", async () => {
