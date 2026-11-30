@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
@@ -30,6 +30,20 @@ export interface GcalStatusView {
 
 const EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events";
 const REFRESH_MARGIN_MS = 60_000;
+const SYNC_DEBOUNCE_MS = 5000;
+
+/** Queues a debounced sync for each of these users that has an active connection. */
+export async function touchUsers(d: GcalDeps, ids: string[]): Promise<void> {
+  const unique = [...new Set(ids)];
+  if (!unique.length) return;
+  const rows = await d.db
+    .select({ userId: gcalConnections.userId })
+    .from(gcalConnections)
+    .where(and(inArray(gcalConnections.userId, unique), eq(gcalConnections.status, "active")));
+  for (const { userId } of rows) {
+    await d.jobs.send("gcal-sync", { userId }, { startAfter: new Date(Date.now() + SYNC_DEBOUNCE_MS), singletonKey: `gcal:${userId}` });
+  }
+}
 
 /** The Google OAuth client, or null when Google sign-in is not configured. */
 export function oauthClient(d: GcalDeps): OAuthClient | null {

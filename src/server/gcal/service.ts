@@ -1,9 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { concertMembers, gcalConnections } from "../db/schema.js";
-import type { GcalDeps } from "./connection.js";
+import { touchUsers, type GcalDeps } from "./connection.js";
 import { syncUser } from "./sync.js";
-
-const DEBOUNCE_MS = 5000;
 
 export type Gcal = {
   deps: GcalDeps;
@@ -26,11 +24,7 @@ export function createGcal(d: GcalDeps): Gcal {
 
   const gcal: Gcal = {
     deps: d,
-    async touchUsers(ids) {
-      for (const userId of await active([...new Set(ids)])) {
-        await d.jobs.send("gcal-sync", { userId }, { startAfter: new Date(Date.now() + DEBOUNCE_MS), singletonKey: `gcal:${userId}` });
-      }
-    },
+    touchUsers: (ids) => touchUsers(d, ids),
     async connectedMembers(concertId) {
       const members = await d.db.select({ userId: concertMembers.userId }).from(concertMembers).where(eq(concertMembers.concertId, concertId));
       return active(members.map((m) => m.userId));

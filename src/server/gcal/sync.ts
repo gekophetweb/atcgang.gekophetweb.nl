@@ -1,6 +1,6 @@
-import { and, eq, notInArray } from "drizzle-orm";
+import { and, eq, ne, notInArray } from "drizzle-orm";
 import { concertMembers, concerts, gcalConnections, gcalLinks } from "../db/schema.js";
-import { accessToken, type Connection, type GcalDeps } from "./connection.js";
+import { accessToken, touchUsers, type Connection, type GcalDeps } from "./connection.js";
 import { GoogleGoneError, GoogleNotFoundError, type GEvent } from "./google.js";
 import { eventArtist, fromEvent, mappedHash, sameConcertKey, toEventBody } from "./mapping.js";
 
@@ -173,7 +173,8 @@ async function pullDeleted(st: PullState, ev: GEvent, link: Link): Promise<void>
   if (m.role === "owner" && m.c.startsAt > st.now) {
     const [c] = await st.d.db.update(concerts).set({ status: "cancelled" }).where(eq(concerts.id, m.c.id)).returning();
     st.mine.set(m.c.id, { ...m, c: c! });
-    return dropLink(st, link);
+    await dropLink(st, link);
+    return touchOtherMembers(st, m.c.id);
   }
   // A past owned concert stays as it is; an invited one stays for the other members. Either way: not recreated.
   await setLink(st, link, { removedByUser: true });
@@ -192,6 +193,7 @@ async function pullChanged(st: PullState, ev: GEvent, link: Link): Promise<void>
   const [c] = await st.d.db.update(concerts).set(fromEvent(ev, st.tz, m.c)).where(eq(concerts.id, m.c.id)).returning();
   st.mine.set(c!.id, { ...m, c: c! });
   await setLink(st, link, { etag: ev.etag, appHash: mappedHash(c!) });
+  await touchOtherMembers(st, c!.id);
 }
 
 /** The link values for an event taken over by a concert: an owned one keeps the event, an invited one rewrites it. */
@@ -201,12 +203,12 @@ async function pullNew(st: PullState, ev: GEvent): Promise<void> {
   const { d, conn, tz } = st;
   const marked = ev.extendedProperties?.private?.atcgangConcertId;
   const ours = marked ? st.mine.get(marked) : undefined;
-  if (ours) {
+  if (ours && matchable(ours)) {
     const existing = st.byConcert.get(ours.c.id);
     if (!existing) return insertLink(st, ours, ev);
     // Our event for a concert already linked to another one (say, a reconcile that stopped before saving the
     // link): this one takes over and the other, also ours, goes.
-    await setLink(st, existing, linkValues(ours, ev));
+    await setLink(st, existing, linkValues(await revive(st, ours), ev));
     await d.google.deleteEvent(st.token, conn.calendarId!, existing.eventId).catch(() => undefined);
     return;
   }
@@ -214,7 +216,7 @@ async function pullNew(st: PullState, ev: GEvent): Promise<void> {
   const mapped = fromEvent(ev, tz);
   const key = sameConcertKey(eventArtist(ev.summary ?? ""), mapped.startsAt, tz);
   const matches = [...st.mine.values()].filter(
-    (m) => !st.byConcert.has(m.c.id) && sameConcertKey(m.c.artist, m.c.startsAt, tz) === key,
+    (m) => matchable(m) && !st.byConcert.has(m.c.id) && sameConcertKey(m.c.artist, m.c.startsAt, tz) === key,
   );
   const match = matches.find((m) => m.role !== "owner") ?? matches[0];
   if (match) return insertLink(st, match, ev);
@@ -235,10 +237,38 @@ async function pullNew(st: PullState, ev: GEvent): Promise<void> {
   remember(st, undefined, imported.link);
 }
 
+const isOff = (c: Concert) => c.status === "cancelled" || c.status === "skipped";
+
+/** An invited concert that is cancelled or skipped can't take an event: U can't change its status. */
+const matchable = (m: Mine) => m.role === "owner" || !isOff(m.c);
+
+/**
+ * An owned cancelled or skipped concert that takes an event is one the user put back in their calendar, so it
+ * comes back into scope (and the event stays).
+ */
+async function revive(st: PullState, m: Mine): Promise<Mine> {
+  if (!isOff(m.c)) return m;
+  const status = m.c.startsAt < st.now ? "attended" : "planned";
+  const [c] = await st.d.db.update(concerts).set({ status }).where(eq(concerts.id, m.c.id)).returning();
+  const revived = { ...m, c: c! };
+  st.mine.set(c!.id, revived);
+  await touchOtherMembers(st, c!.id);
+  return revived;
+}
+
+/** Queues a sync for the concert's other connected members; U's own run is the one in progress. */
+async function touchOtherMembers(st: PullState, concertId: string): Promise<void> {
+  const others = await st.d.db
+    .select({ userId: concertMembers.userId })
+    .from(concertMembers)
+    .where(and(eq(concertMembers.concertId, concertId), ne(concertMembers.userId, st.conn.userId)));
+  await touchUsers(st.d, others.map((o) => o.userId));
+}
+
 async function insertLink(st: PullState, m: Mine, ev: GEvent): Promise<void> {
   const [row] = await st.d.db
     .insert(gcalLinks)
-    .values({ userId: st.conn.userId, concertId: m.c.id, ...linkValues(m, ev) })
+    .values({ userId: st.conn.userId, concertId: m.c.id, ...linkValues(await revive(st, m), ev) })
     .returning();
   remember(st, undefined, row!);
 }

@@ -300,6 +300,83 @@ describe("google calendar pull", () => {
     expect(mine!.removedByUser).toBe(true);
   });
 
+  it("re-adding a deleted owned event in Google revives the concert", async () => {
+    const anna = await connectedUser("anna@example.com");
+    const c = await create(anna, { artist: "Muse", startsAt: "2026-12-05T19:00:00Z" });
+    await sync(anna);
+    fake.userDeletes("cal", events()[0]!.id);
+    await sync(anna);
+    expect((await list(anna))[0]!.status).toBe("cancelled");
+    const again = fake.userAdds("cal", { summary: "Muse", ...timed("2026-12-05T19:00:00Z") });
+    await sync(anna);
+    await sync(anna);
+    expect(await list(anna)).toMatchObject([{ id: c.id, status: "planned" }]);
+    expect(events().map((e) => e.id)).toEqual([again.id]);
+    expect(await links()).toMatchObject([{ concertId: c.id, eventId: again.id, removedByUser: false }]);
+  });
+
+  it("an event carrying our id revives an owned cancelled concert", async () => {
+    const anna = await connectedUser("anna@example.com");
+    const c = await create(anna, { artist: "Muse" });
+    await sync(anna);
+    const [ev] = events();
+    expect((await anna.api.patch(`/api/concerts/${c.id}`, { status: "skipped" })).status).toBe(200);
+    await sync(anna);
+    expect(events()).toEqual([]);
+    const back = fake.userAdds("cal", { ...ev!, id: undefined });
+    await sync(anna);
+    expect(await list(anna)).toMatchObject([{ id: c.id, status: "planned" }]);
+    expect(events().map((e) => e.id)).toEqual([back.id]);
+  });
+
+  it("an invited cancelled concert is not matched: the event is imported and stays", async () => {
+    const anna = await connectedUser("anna@example.com");
+    const bob = await user(s, "bob@example.com");
+    const theirs = await create(bob, { artist: "Muse", startsAt: "2026-12-05T19:00:00Z" });
+    await inviteAndAccept(bob, anna, theirs.id);
+    expect((await bob.api.patch(`/api/concerts/${theirs.id}`, { status: "cancelled" })).status).toBe(200);
+    const added = fake.userAdds("cal", { summary: "Muse", ...timed("2026-12-05T19:00:00Z") });
+    await sync(anna);
+    await sync(anna);
+    const mine = (await list(anna)).filter((c) => c.id !== theirs.id);
+    expect(mine).toMatchObject([{ artist: "Muse", status: "planned", myRole: "owner" }]);
+    expect(events().map((e) => e.id)).toEqual([added.id]);
+    const [theirsNow] = await s.db.select().from(concerts).where(eq(concerts.id, theirs.id));
+    expect(theirsNow!.status).toBe("cancelled");
+  });
+
+  it("an event carrying the id of an invited cancelled concert is not relinked", async () => {
+    const anna = await connectedUser("anna@example.com");
+    const bob = await user(s, "bob@example.com");
+    const theirs = await create(bob, { artist: "Muse" });
+    await inviteAndAccept(bob, anna, theirs.id);
+    await sync(anna);
+    const [ev] = events();
+    expect((await bob.api.patch(`/api/concerts/${theirs.id}`, { status: "cancelled" })).status).toBe(200);
+    await sync(anna);
+    const back = fake.userAdds("cal", { ...ev!, id: undefined });
+    await sync(anna);
+    await sync(anna);
+    const mine = (await list(anna)).filter((c) => c.id !== theirs.id);
+    expect(mine).toMatchObject([{ status: "planned", myRole: "owner" }]);
+    expect(events().map((e) => e.id)).toEqual([back.id]);
+  });
+
+  it("a Google edit to a shared owned concert queues a sync for the other connected members", async () => {
+    const anna = await connectedUser("anna@example.com");
+    const bob = await connectedUser("bob@example.com", "cal-b");
+    const carl = await user(s, "carl@example.com");
+    const c = await create(anna);
+    await inviteAndAccept(anna, bob, c.id);
+    await inviteAndAccept(anna, carl, c.id);
+    await sync(anna);
+    fake.userEdits("cal", events()[0]!.id, { location: "Paradiso, Amsterdam" });
+    s.jobs.queue.length = 0;
+    await sync(anna);
+    expect(s.jobs.queue.map((j) => [j.name, j.data.userId, j.key])).toEqual([["gcal-sync", bob.id, `gcal:${bob.id}`]]);
+    expect(s.jobs.queue[0]!.runAt).toBeGreaterThan(Date.now());
+  });
+
   it("expired sync token falls back to full read without duplicates", async () => {
     const anna = await connectedUser("anna@example.com");
     await create(anna);
