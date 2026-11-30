@@ -1,7 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { gcalLinks } from "../src/server/db/schema.js";
-import { syncUser } from "../src/server/gcal/sync.js";
+import { gcalConnections, gcalLinks } from "../src/server/db/schema.js";
+import { accessToken } from "../src/server/gcal/connection.js";
+import { reconcile, syncUser } from "../src/server/gcal/sync.js";
 import { FakeGoogleCalendar } from "./fakes/google-calendar.js";
 import { connectActive } from "./gcal-helpers.js";
 import { resetDb, testServices, user } from "./helpers.js";
@@ -171,7 +172,9 @@ describe("google calendar push", () => {
     const [gone] = events();
     fake.userDeletes("cal", gone!.id);
     expect((await anna.api.patch(`/api/concerts/${c.id}`, { notes: "again" })).status).toBe(200);
-    await syncUser(s.gcal.deps, anna.id);
+    // Push alone: a pull would see the deletion first and cancel the concert.
+    const [conn] = await s.db.select().from(gcalConnections).where(eq(gcalConnections.userId, anna.id));
+    await reconcile(s.gcal.deps, conn!, await accessToken(s.gcal.deps, anna.id));
     const [now] = events();
     expect(now!.id).not.toBe(gone!.id);
     expect(now!.description).toBe("again");

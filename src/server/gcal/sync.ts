@@ -1,8 +1,8 @@
 import { and, eq, notInArray } from "drizzle-orm";
 import { concertMembers, concerts, gcalConnections, gcalLinks } from "../db/schema.js";
 import { accessToken, type Connection, type GcalDeps } from "./connection.js";
-import { GoogleNotFoundError } from "./google.js";
-import { mappedHash, sameConcertKey, toEventBody } from "./mapping.js";
+import { GoogleGoneError, GoogleNotFoundError, type GEvent } from "./google.js";
+import { eventArtist, fromEvent, mappedHash, sameConcertKey, toEventBody } from "./mapping.js";
 
 type Concert = typeof concerts.$inferSelect;
 type Link = typeof gcalLinks.$inferSelect;
@@ -12,6 +12,7 @@ export async function syncUser(d: GcalDeps, userId: string, now = new Date()): P
   const [conn] = await d.db.select().from(gcalConnections).where(eq(gcalConnections.userId, userId));
   if (!conn || conn.status !== "active" || !conn.calendarId) return;
   const token = await accessToken(d, userId);
+  await pull(d, conn, token, now);
   await reconcile(d, conn, token);
   await d.db.update(gcalConnections).set({ lastSyncedAt: now, lastError: null }).where(eq(gcalConnections.userId, userId));
 }
@@ -74,4 +75,170 @@ export async function reconcile(d: GcalDeps, conn: Connection, token: string): P
     if (!link.removedByUser) await d.google.deleteEvent(token, calendarId, link.eventId);
     await d.db.delete(gcalLinks).where(eq(gcalLinks.id, link.id));
   }
+}
+
+type Role = (typeof concertMembers.$inferSelect)["role"];
+type Mine = { c: Concert; role: Role };
+
+/** What pull knows about the user while it walks the events; kept current as it writes. */
+interface PullState {
+  d: GcalDeps;
+  conn: Connection;
+  token: string;
+  now: Date;
+  tz: string;
+  mine: Map<string, Mine>;
+  byEvent: Map<string, Link>;
+  byConcert: Map<string, Link>;
+}
+
+/** Pulls Google → app: imports, matches and updates concerts from the calendar's changes since the last pull. */
+export async function pull(d: GcalDeps, conn: Connection, token: string, now: Date): Promise<void> {
+  const links = await d.db.select().from(gcalLinks).where(eq(gcalLinks.userId, conn.userId));
+  const rows = await d.db
+    .select({ c: concerts, role: concertMembers.role })
+    .from(concerts)
+    .innerJoin(concertMembers, eq(concertMembers.concertId, concerts.id))
+    .where(eq(concertMembers.userId, conn.userId));
+  const st: PullState = {
+    d,
+    conn,
+    token,
+    now,
+    tz: conn.timeZone ?? "UTC",
+    mine: new Map(rows.map((r) => [r.c.id, r])),
+    byEvent: new Map(links.map((l) => [l.eventId, l])),
+    byConcert: new Map(links.filter((l) => l.concertId).map((l) => [l.concertId!, l])),
+  };
+
+  let nextSyncToken: string | undefined;
+  try {
+    nextSyncToken = await readPages(st, conn.syncToken ?? undefined);
+  } catch (e) {
+    // The sync token, or a page token of this read, expired: start over with a full read.
+    if (!(e instanceof GoogleGoneError)) throw e;
+    await d.db.update(gcalConnections).set({ syncToken: null }).where(eq(gcalConnections.userId, conn.userId));
+    nextSyncToken = await readPages(st, undefined);
+  }
+  if (nextSyncToken) {
+    await d.db.update(gcalConnections).set({ syncToken: nextSyncToken }).where(eq(gcalConnections.userId, conn.userId));
+  }
+}
+
+/** Reads every page (incrementally with a sync token, else the whole calendar) and returns the next sync token. */
+async function readPages(st: PullState, syncToken: string | undefined): Promise<string | undefined> {
+  let pageToken: string | undefined;
+  for (;;) {
+    const page = await st.d.google.listEvents(st.token, st.conn.calendarId!, pageToken ? { pageToken } : { syncToken });
+    for (const ev of page.items) await pullEvent(st, ev);
+    if (!page.nextPageToken) return page.nextSyncToken;
+    pageToken = page.nextPageToken;
+  }
+}
+
+async function pullEvent(st: PullState, ev: GEvent): Promise<void> {
+  if (ev.eventType && ev.eventType !== "default") return;
+  const link = st.byEvent.get(ev.id);
+  if (ev.status === "cancelled") {
+    if (link) await pullDeleted(st, ev, link);
+    return;
+  }
+  // Without a start there is no date to map to.
+  if (!ev.start?.dateTime && !ev.start?.date) return;
+  if (link) await pullChanged(st, ev, link);
+  else await pullNew(st, ev);
+}
+
+async function setLink(st: PullState, link: Link, patch: Partial<Link>): Promise<void> {
+  const [row] = await st.d.db.update(gcalLinks).set(patch).where(eq(gcalLinks.id, link.id)).returning();
+  remember(st, link, row!);
+}
+
+async function dropLink(st: PullState, link: Link): Promise<void> {
+  await st.d.db.delete(gcalLinks).where(eq(gcalLinks.id, link.id));
+  st.byEvent.delete(link.eventId);
+  if (link.concertId) st.byConcert.delete(link.concertId);
+}
+
+function remember(st: PullState, old: Link | undefined, row: Link): void {
+  if (old) st.byEvent.delete(old.eventId);
+  st.byEvent.set(row.eventId, row);
+  if (row.concertId) st.byConcert.set(row.concertId, row);
+}
+
+async function pullDeleted(st: PullState, ev: GEvent, link: Link): Promise<void> {
+  if (link.removedByUser) return;
+  const m = link.concertId ? st.mine.get(link.concertId) : undefined;
+  if (!m) return dropLink(st, link);
+  if (m.role === "owner" && m.c.startsAt > st.now) {
+    const [c] = await st.d.db.update(concerts).set({ status: "cancelled" }).where(eq(concerts.id, m.c.id)).returning();
+    st.mine.set(m.c.id, { ...m, c: c! });
+    return dropLink(st, link);
+  }
+  // A past owned concert stays as it is; an invited one stays for the other members. Either way: not recreated.
+  await setLink(st, link, { removedByUser: true });
+}
+
+async function pullChanged(st: PullState, ev: GEvent, link: Link): Promise<void> {
+  if (link.removedByUser || ev.etag === link.etag) return;
+  const m = link.concertId ? st.mine.get(link.concertId) : undefined;
+  // The concert is gone or no longer mine: reconcile removes the event.
+  if (!m) return;
+  // Invited concerts are one-way: the app version overwrites the event.
+  if (m.role !== "owner") return setLink(st, link, { appHash: "" });
+  const appDirty = mappedHash(m.c) !== link.appHash;
+  // Newest wins; a tie goes to the app.
+  if (appDirty && !(new Date(ev.updated) > m.c.updatedAt)) return setLink(st, link, { appHash: "" });
+  const [c] = await st.d.db.update(concerts).set(fromEvent(ev, st.tz, m.c)).where(eq(concerts.id, m.c.id)).returning();
+  st.mine.set(c!.id, { ...m, c: c! });
+  await setLink(st, link, { etag: ev.etag, appHash: mappedHash(c!) });
+}
+
+/** The link values for an event taken over by a concert: an owned one keeps the event, an invited one rewrites it. */
+const linkValues = (m: Mine, ev: GEvent) => ({ eventId: ev.id, etag: ev.etag, appHash: m.role === "owner" ? mappedHash(m.c) : "" });
+
+async function pullNew(st: PullState, ev: GEvent): Promise<void> {
+  const { d, conn, tz } = st;
+  const marked = ev.extendedProperties?.private?.atcgangConcertId;
+  const ours = marked ? st.mine.get(marked) : undefined;
+  if (ours) {
+    const existing = st.byConcert.get(ours.c.id);
+    if (!existing) return insertLink(st, ours, ev);
+    // Our event for a concert already linked to another one (say, a reconcile that stopped before saving the
+    // link): this one takes over and the other, also ours, goes.
+    await setLink(st, existing, linkValues(ours, ev));
+    await d.google.deleteEvent(st.token, conn.calendarId!, existing.eventId).catch(() => undefined);
+    return;
+  }
+
+  const mapped = fromEvent(ev, tz);
+  const key = sameConcertKey(eventArtist(ev.summary ?? ""), mapped.startsAt, tz);
+  const matches = [...st.mine.values()].filter(
+    (m) => !st.byConcert.has(m.c.id) && sameConcertKey(m.c.artist, m.c.startsAt, tz) === key,
+  );
+  const match = matches.find((m) => m.role !== "owner") ?? matches[0];
+  if (match) return insertLink(st, match, ev);
+
+  const imported = await d.db.transaction(async (tx) => {
+    const [c] = await tx
+      .insert(concerts)
+      .values({ ...mapped, ownerId: conn.userId, status: mapped.startsAt < st.now ? "attended" : "planned" })
+      .returning();
+    await tx.insert(concertMembers).values({ concertId: c!.id, userId: conn.userId, role: "owner" });
+    const [link] = await tx
+      .insert(gcalLinks)
+      .values({ userId: conn.userId, concertId: c!.id, eventId: ev.id, etag: ev.etag, appHash: mappedHash(c!) })
+      .returning();
+    return { c: c!, link: link! };
+  });
+  st.mine.set(imported.c.id, { c: imported.c, role: "owner" });
+  remember(st, undefined, imported.link);
+}
+
+async function insertLink(st: PullState, m: Mine, ev: GEvent): Promise<void> {
+  const [row] = await st.d.db
+    .insert(gcalLinks)
+    .values({ userId: st.conn.userId, concertId: m.c.id, ...linkValues(m, ev) })
+    .returning();
+  remember(st, undefined, row!);
 }
