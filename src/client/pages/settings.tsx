@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { authClient, PROVIDER_LABELS } from "../lib/auth";
 import { api } from "../lib/api";
 import { useMe } from "../layout";
-import { Button, Card, ErrorText, Input, Label, PageTitle } from "../ui";
+import { Button, Card, ErrorText, Input, Label, PageTitle, Select } from "../ui";
 
 export function formatBytes(n: number) {
   if (n < 1024) return `${n} B`;
@@ -115,6 +115,171 @@ function SignInMethods() {
   );
 }
 
+interface GcalStatus {
+  available: boolean;
+  connection: null | {
+    status: "pending" | "active" | "needs_reconnect" | "calendar_unavailable";
+    calendarId: string | null;
+    calendarName: string | null;
+    lastSyncedAt: string | null;
+    lastError: string | null;
+  };
+}
+
+const GCAL_MESSAGES: Record<string, string> = {
+  connected: "Connected. Pick a calendar to sync with.",
+  denied: "Google access was not granted.",
+  error: "Connecting failed. Try again.",
+};
+
+function timeAgo(iso: string) {
+  const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (s < 60) return "just now";
+  const units: [string, number][] = [
+    ["minute", 60],
+    ["hour", 3600],
+    ["day", 86400],
+  ];
+  let [unit, size] = units[0]!;
+  for (const u of units) if (s >= u[1]) [unit, size] = u;
+  const n = Math.floor(s / size);
+  return `${n} ${unit}${n === 1 ? "" : "s"} ago`;
+}
+
+function GoogleCalendar() {
+  const qc = useQueryClient();
+  const { data } = useQuery({ queryKey: ["gcal"], queryFn: () => api.get<GcalStatus>("/gcal") });
+  const [flash, setFlash] = useState<string | null>(null);
+  const [changing, setChanging] = useState(false);
+  const [calendarId, setCalendarId] = useState("");
+
+  // Google sends the user back with ?gcal=...; show the result once and clean the URL.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const result = url.searchParams.get("gcal");
+    if (result === null) return;
+    setFlash(GCAL_MESSAGES[result] ?? null);
+    url.searchParams.delete("gcal");
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+  }, []);
+
+  const conn = data?.connection ?? null;
+  const picking = conn?.status === "pending" || conn?.status === "calendar_unavailable" || changing;
+  const { data: calendars, error: calendarsError } = useQuery({
+    queryKey: ["gcal-calendars"],
+    queryFn: () => api.get<{ id: string; name: string; primary: boolean }[]>("/gcal/calendars"),
+    enabled: picking,
+    retry: false,
+  });
+  const refresh = () => qc.invalidateQueries({ queryKey: ["gcal"] });
+  const choose = useMutation({
+    mutationFn: (id: string) => api.put("/gcal/calendar", { calendarId: id }),
+    onSuccess: () => {
+      setChanging(false);
+      setFlash(null);
+      return refresh();
+    },
+    // A failed move leaves the connection pending with lastError; reload it so the message shows.
+    onError: refresh,
+  });
+  const sync = useMutation({
+    mutationFn: () => api.post("/gcal/sync"),
+    onSuccess: () => setTimeout(refresh, 3000),
+  });
+  const disconnect = useMutation({
+    mutationFn: () => api.del("/gcal"),
+    onSuccess: () => {
+      setChanging(false);
+      return refresh();
+    },
+  });
+
+  if (!data?.available) return null;
+  const connect = () => {
+    window.location.href = "/api/gcal/connect";
+  };
+  const selected = calendarId || calendars?.find((c) => c.primary)?.id || calendars?.[0]?.id || "";
+
+  return (
+    <Card className="space-y-3">
+      <h2 className="font-semibold">Google Calendar</h2>
+      {flash && <p className="text-sm text-zinc-300">{flash}</p>}
+      {!conn ? (
+        <>
+          <p className="text-sm text-zinc-400">
+            Keep your concerts in sync with a Google Calendar: new concerts show up there, and events you add there show up here.
+          </p>
+          <Button variant="primary" onClick={connect}>
+            Connect Google Calendar
+          </Button>
+        </>
+      ) : (
+        <>
+          {conn.status === "active" && !changing && (
+            <>
+              <p className="text-sm text-zinc-400">
+                Syncing with <span className="text-zinc-200">{conn.calendarName}</span>
+              </p>
+              <p className="text-sm text-zinc-500">{conn.lastSyncedAt ? `Last synced ${timeAgo(conn.lastSyncedAt)}` : "Not synced yet"}</p>
+            </>
+          )}
+          {conn.lastError && <p className="text-sm text-red-400" role="alert">{conn.lastError}</p>}
+          {picking && (
+            <form
+              className="flex flex-wrap items-end gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (selected) choose.mutate(selected);
+              }}
+            >
+              <div className="min-w-60 flex-1">
+                <Label text="Calendar">
+                  <Select value={selected} onChange={(e) => setCalendarId(e.target.value)} disabled={!calendars}>
+                    {calendars?.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </Select>
+                </Label>
+              </div>
+              <Button variant="primary" disabled={!selected || choose.isPending}>
+                Use this calendar
+              </Button>
+              {changing && (
+                <Button type="button" variant="ghost" onClick={() => setChanging(false)}>
+                  Cancel
+                </Button>
+              )}
+            </form>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {conn.status === "active" && !changing && (
+              <>
+                <Button disabled={sync.isPending} onClick={() => sync.mutate()}>
+                  Sync now
+                </Button>
+                <Button onClick={() => setChanging(true)}>Change calendar</Button>
+              </>
+            )}
+            {conn.status === "needs_reconnect" && <Button variant="primary" onClick={connect}>Reconnect</Button>}
+            <Button
+              variant="ghost"
+              disabled={disconnect.isPending}
+              onClick={() => {
+                if (window.confirm("Stop syncing? Events already in Google and concerts here stay as they are.")) disconnect.mutate();
+              }}
+            >
+              Disconnect
+            </Button>
+          </div>
+        </>
+      )}
+      <ErrorText error={calendarsError ?? choose.error ?? sync.error ?? disconnect.error} />
+    </Card>
+  );
+}
+
 function Storage() {
   const { data } = useQuery({ queryKey: ["usage"], queryFn: () => api.get<{ bytes: number; quota: number }>("/me/usage") });
   if (!data) return null;
@@ -213,6 +378,7 @@ export function SettingsPage() {
       <PageTitle>Settings</PageTitle>
       <Profile />
       <SignInMethods />
+      <GoogleCalendar />
       <Storage />
       <McpConnections />
       <DangerZone />

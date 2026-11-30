@@ -22,6 +22,8 @@ function text(n: Notification) {
       return `${who} added ${what} to ${n.payload.artist}`;
     case "invite_accepted":
       return `${who} joined ${n.payload.artist}`;
+    case "gcal_reconnect":
+      return "Google Calendar sync stopped. Reconnect it in Settings.";
     default:
       return n.type;
   }
@@ -52,7 +54,7 @@ export function NotificationsPage() {
           {data.map((n) => (
             <li key={n.id}>
               <Link
-                to={n.type === "tagged" ? "/photos/me" : "/concerts/$id"}
+                to={n.type === "tagged" ? "/photos/me" : n.type === "gcal_reconnect" ? "/settings" : "/concerts/$id"}
                 params={{ id: n.payload.concertId ?? "" }}
                 className={cx("flex items-center gap-3 rounded-lg px-3 py-3 hover:bg-zinc-900", !n.readAt && "font-semibold")}
               >
