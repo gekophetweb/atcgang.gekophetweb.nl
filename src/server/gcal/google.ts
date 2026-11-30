@@ -61,12 +61,21 @@ export interface GoogleCalendarApi {
   moveEvent(token: string, calendarId: string, eventId: string, destinationId: string): Promise<GEvent>;
 }
 
+/** A failure Google reported; its message is fit to show the user. `status` is the HTTP status, when there is one. */
+export class GoogleError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message);
+  }
+}
 /** 401 after refresh, invalid_grant, insufficient scope (403 with reason insufficientPermissions). */
-export class GoogleAuthError extends Error {}
+export class GoogleAuthError extends GoogleError {}
 /** 410 on listEvents (with a sync token or a page of one): the token expired, do a full resync. */
-export class GoogleGoneError extends Error {}
+export class GoogleGoneError extends GoogleError {}
 /** 404, or 410 on event endpoints. */
-export class GoogleNotFoundError extends Error {}
+export class GoogleNotFoundError extends GoogleError {}
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const REVOKE_URL = "https://oauth2.googleapis.com/revoke";
@@ -230,10 +239,10 @@ export class FetchGoogleCalendar implements GoogleCalendarApi {
       (typeof e === "object" ? e?.message : data.error_description) ?? code ?? res.statusText ?? "request failed";
     const reasons = typeof e === "object" ? (e?.errors ?? []).map((x) => x.reason) : [];
     const text = `Google ${res.status}: ${message}`;
-    if (res.status === 401 || code === "invalid_grant") return new GoogleAuthError(text);
-    if (res.status === 403 && reasons.includes("insufficientPermissions")) return new GoogleAuthError(text);
-    if (res.status === 410 && kind === "list") return new GoogleGoneError(text);
-    if (res.status === 404 || res.status === 410) return new GoogleNotFoundError(text);
-    return new Error(text);
+    if (res.status === 401 || code === "invalid_grant") return new GoogleAuthError(text, res.status);
+    if (res.status === 403 && reasons.includes("insufficientPermissions")) return new GoogleAuthError(text, res.status);
+    if (res.status === 410 && kind === "list") return new GoogleGoneError(text, res.status);
+    if (res.status === 404 || res.status === 410) return new GoogleNotFoundError(text, res.status);
+    return new GoogleError(text, res.status);
   }
 }

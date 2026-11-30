@@ -1,7 +1,7 @@
 import { and, eq, isNull, ne, notInArray } from "drizzle-orm";
 import { concertMembers, concerts, gcalConnections, gcalLinks, notifications } from "../db/schema.js";
 import { accessToken, touchUsers, type Connection, type GcalDeps } from "./connection.js";
-import { GoogleAuthError, GoogleGoneError, GoogleNotFoundError, type GEvent } from "./google.js";
+import { GoogleAuthError, GoogleError, GoogleGoneError, GoogleNotFoundError, type GEvent, type GEventBody } from "./google.js";
 import { eventArtist, fromEvent, mappedHash, sameConcertKey, toEventBody } from "./mapping.js";
 
 type Concert = typeof concerts.$inferSelect;
@@ -21,18 +21,53 @@ const CALENDAR_GONE = "The chosen calendar is gone or no longer writable. Pick a
 export async function syncUser(d: GcalDeps, userId: string, now = new Date()): Promise<void> {
   const [conn] = await d.db.select().from(gcalConnections).where(eq(gcalConnections.userId, userId));
   if (!conn || conn.status !== "active" || !conn.calendarId) return;
+  const failures: Failures = { count: 0 };
   try {
     const token = await accessToken(d, userId);
-    await pull(d, conn, token, now);
-    await reconcile(d, conn, token);
+    await pull(d, conn, token, now, failures);
+    await reconcile(d, conn, token, failures);
   } catch (e) {
     if (e instanceof GoogleAuthError) return needAttention(d, userId, "needs_reconnect", REVOKED, now);
     if (e instanceof CalendarGoneError) return needAttention(d, userId, "calendar_unavailable", CALENDAR_GONE, now);
-    const message = String((e as Error)?.message ?? e).slice(0, 500);
-    await d.db.update(gcalConnections).set({ lastError: message }).where(eq(gcalConnections.userId, userId));
+    if (!(e instanceof GoogleError)) console.error("[gcal] sync failed", userId, e);
+    await d.db.update(gcalConnections).set({ lastError: shown(e) }).where(eq(gcalConnections.userId, userId));
     throw e;
   }
+  if (failures.count) {
+    const reason = failures.first instanceof GoogleError ? failures.first.message : "Unexpected error.";
+    const lastError = `Some concerts could not be synced: ${failures.count} failed. ${reason}`.slice(0, 500);
+    await d.db.update(gcalConnections).set({ lastError }).where(eq(gcalConnections.userId, userId));
+    throw new Error(lastError, { cause: failures.first });
+  }
   await d.db.update(gcalConnections).set({ lastSyncedAt: now, lastError: null }).where(eq(gcalConnections.userId, userId));
+}
+
+/** Only Google's own messages are shown to the user; anything else is logged and shown as a generic message. */
+function shown(e: unknown): string {
+  return e instanceof GoogleError ? e.message.slice(0, 300) : SYNC_FAILED;
+}
+
+const SYNC_FAILED = "Sync failed. It will be retried automatically.";
+
+/** Items (pulled events, pushed concerts) that failed in this run; the rest of the run goes on without them. */
+export interface Failures {
+  count: number;
+  first?: unknown;
+}
+
+/**
+ * Runs one item. A failure is counted and the run goes on, except the failures that stop the whole run:
+ * a revoked grant or a calendar that is gone.
+ */
+async function item(failures: Failures, run: () => Promise<void>): Promise<void> {
+  try {
+    await run();
+  } catch (e) {
+    if (e instanceof GoogleAuthError || e instanceof CalendarGoneError) throw e;
+    if (!(e instanceof GoogleError)) console.error("[gcal] sync item failed", e);
+    failures.count++;
+    if (failures.count === 1) failures.first = e;
+  }
 }
 
 /** Stops syncing until the user acts, and tells them once (until they reconnect or pick a calendar). */
@@ -76,41 +111,50 @@ async function inScope(d: GcalDeps, conn: Connection, links: Link[]): Promise<Co
 }
 
 /** Pushes app → Google: creates, updates and removes events so the calendar matches the concerts in scope. */
-export async function reconcile(d: GcalDeps, conn: Connection, token: string): Promise<void> {
+export async function reconcile(d: GcalDeps, conn: Connection, token: string, failures: Failures): Promise<void> {
   const calendarId = conn.calendarId!;
   const tz = conn.timeZone ?? "UTC";
   const links = await d.db.select().from(gcalLinks).where(eq(gcalLinks.userId, conn.userId));
   const scope = await inScope(d, conn, links);
   const linkOf = new Map(links.map((l) => [l.concertId, l]));
   const body = (c: Concert) => toEventBody(c, d.config.BASE_URL, tz);
+  const insert = (b: GEventBody) =>
+    d.google.insertEvent(token, calendarId, b).catch((e) => {
+      // Can't add events: the calendar is no longer writable for this user.
+      throw e instanceof GoogleError && e.status === 403 ? new CalendarGoneError(e.message) : e;
+    });
 
   for (const c of scope) {
-    const link = linkOf.get(c.id);
-    const hash = mappedHash(c);
-    if (!link) {
-      const ev = await d.google.insertEvent(token, calendarId, body(c));
-      await d.db.insert(gcalLinks).values({ userId: conn.userId, concertId: c.id, eventId: ev.id, etag: ev.etag, appHash: hash });
-      continue;
-    }
-    if (link.removedByUser || link.appHash === hash) continue;
-    let ev;
-    try {
-      ev = await d.google.patchEvent(token, calendarId, link.eventId, body(c));
-    } catch (e) {
-      if (!(e instanceof GoogleNotFoundError)) throw e;
-      ev = await d.google.insertEvent(token, calendarId, body(c));
-    }
-    await d.db
-      .update(gcalLinks)
-      .set({ eventId: ev.id, etag: ev.etag, appHash: hash })
-      .where(eq(gcalLinks.id, link.id));
+    await item(failures, async () => {
+      const link = linkOf.get(c.id);
+      const hash = mappedHash(c);
+      if (!link) {
+        const ev = await insert(body(c));
+        await d.db.insert(gcalLinks).values({ userId: conn.userId, concertId: c.id, eventId: ev.id, etag: ev.etag, appHash: hash });
+        return;
+      }
+      if (link.removedByUser || link.appHash === hash) return;
+      let ev;
+      try {
+        ev = await d.google.patchEvent(token, calendarId, link.eventId, body(c));
+      } catch (e) {
+        if (!(e instanceof GoogleNotFoundError)) throw e;
+        ev = await insert(body(c));
+      }
+      await d.db
+        .update(gcalLinks)
+        .set({ eventId: ev.id, etag: ev.etag, appHash: hash })
+        .where(eq(gcalLinks.id, link.id));
+    });
   }
 
   const inScopeIds = new Set(scope.map((c) => c.id));
   for (const link of links) {
     if (link.concertId && inScopeIds.has(link.concertId)) continue;
-    if (!link.removedByUser) await d.google.deleteEvent(token, calendarId, link.eventId);
-    await d.db.delete(gcalLinks).where(eq(gcalLinks.id, link.id));
+    await item(failures, async () => {
+      if (!link.removedByUser) await d.google.deleteEvent(token, calendarId, link.eventId);
+      await d.db.delete(gcalLinks).where(eq(gcalLinks.id, link.id));
+    });
   }
 }
 
@@ -129,10 +173,11 @@ interface PullState {
   byConcert: Map<string, Link>;
   /** Events this run deleted or moved a link away from; a later item for them in the same listing is stale. */
   gone: Set<string>;
+  failures: Failures;
 }
 
 /** Pulls Google → app: imports, matches and updates concerts from the calendar's changes since the last pull. */
-export async function pull(d: GcalDeps, conn: Connection, token: string, now: Date): Promise<void> {
+export async function pull(d: GcalDeps, conn: Connection, token: string, now: Date, failures: Failures): Promise<void> {
   const links = await d.db.select().from(gcalLinks).where(eq(gcalLinks.userId, conn.userId));
   const rows = await d.db
     .select({ c: concerts, role: concertMembers.role })
@@ -149,7 +194,9 @@ export async function pull(d: GcalDeps, conn: Connection, token: string, now: Da
     byEvent: new Map(links.map((l) => [l.eventId, l])),
     byConcert: new Map(links.filter((l) => l.concertId).map((l) => [l.concertId!, l])),
     gone: new Set(),
+    failures,
   };
+  const failedBefore = failures.count;
 
   let nextSyncToken: string | undefined;
   try {
@@ -160,7 +207,8 @@ export async function pull(d: GcalDeps, conn: Connection, token: string, now: Da
     await d.db.update(gcalConnections).set({ syncToken: null }).where(eq(gcalConnections.userId, conn.userId));
     nextSyncToken = await readPages(st, undefined);
   }
-  if (nextSyncToken) {
+  // An event that failed isn't done: without a new token, the next run reads it again.
+  if (nextSyncToken && failures.count === failedBefore) {
     await d.db.update(gcalConnections).set({ syncToken: nextSyncToken }).where(eq(gcalConnections.userId, conn.userId));
   }
 }
@@ -174,7 +222,7 @@ async function readPages(st: PullState, syncToken: string | undefined): Promise<
       .catch((e) => {
         throw e instanceof GoogleNotFoundError ? new CalendarGoneError(e.message) : e;
       });
-    for (const ev of page.items) await pullEvent(st, ev);
+    for (const ev of page.items) await item(st.failures, () => pullEvent(st, ev));
     if (!page.nextPageToken) return page.nextSyncToken;
     pageToken = page.nextPageToken;
   }

@@ -4,6 +4,7 @@ import {
   FetchGoogleCalendar,
   GCAL_SCOPES,
   GoogleAuthError,
+  GoogleError,
   GoogleGoneError,
   GoogleNotFoundError,
   type OAuthClient,
@@ -103,6 +104,14 @@ describe("FetchGoogleCalendar", () => {
   it("maps 403 insufficientPermissions to GoogleAuthError", async () => {
     const { api } = stub(err(403, "insufficientPermissions"));
     await expect(api.listCalendars("t")).rejects.toBeInstanceOf(GoogleAuthError);
+  });
+
+  it("maps any other failure to a GoogleError with the status", async () => {
+    const { api } = stub(err(403, "forbidden"));
+    const e = await api.insertEvent("t", "c", {}).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(GoogleError);
+    expect(e).not.toBeInstanceOf(GoogleAuthError);
+    expect(e).toMatchObject({ status: 403, message: "Google 403: boom" });
   });
 
   it("maps 404 on patchEvent to GoogleNotFoundError", async () => {

@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { concerts, gcalConnections, gcalLinks, notifications } from "../src/server/db/schema.js";
-import { GoogleAuthError, GoogleNotFoundError } from "../src/server/gcal/google.js";
+import { GoogleAuthError, GoogleError, GoogleNotFoundError } from "../src/server/gcal/google.js";
 import { syncUser } from "../src/server/gcal/sync.js";
 import { FakeGoogleCalendar } from "./fakes/google-calendar.js";
 import { connect, connectActive, gcalCallback, startConnect } from "./gcal-helpers.js";
@@ -226,11 +226,24 @@ describe("google calendar failures", () => {
 
   it("a transient error is recorded and rethrown, then cleared", async () => {
     const anna = await connectedUser("anna@example.com");
-    fake.failNext("listEvents", new Error("boom"));
-    await expect(sync(anna)).rejects.toThrow("boom");
-    expect(await conn(anna)).toMatchObject({ status: "active", lastError: "boom" });
+    fake.failNext("listEvents", new GoogleError("Google 503: backend error", 503));
+    await expect(sync(anna)).rejects.toThrow("Google 503: backend error");
+    expect(await conn(anna)).toMatchObject({ status: "active", lastError: "Google 503: backend error" });
     await sync(anna);
     expect((await conn(anna)).lastError).toBeNull();
+  });
+
+  it("a non-Google error stores a generic message and logs the details", async () => {
+    const anna = await connectedUser("anna@example.com");
+    fake.failNext("listEvents", new Error("connection terminated: secret internals"));
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await expect(sync(anna)).rejects.toThrow("secret internals");
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await conn(anna)).lastError).toBe("Sync failed. It will be retried automatically.");
   });
 });
 
@@ -269,5 +282,60 @@ describe("google calendar reconnect", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe("google calendar per-item failures", () => {
+  it("an event whose patch always fails doesn't stop the other concerts", async () => {
+    const anna = await connectedUser("anna@example.com");
+    const a = await create(anna, { artist: "Muse" });
+    await sync(anna);
+    const [stuck] = fake.events("cal1");
+    expect((await anna.api.patch(`/api/concerts/${a.id}`, { venue: "AFAS Live" })).status).toBe(200);
+    await create(anna, { artist: "Coldplay" });
+    await create(anna, { artist: "Blur" });
+    const original = fake.patchEvent.bind(fake);
+    fake.patchEvent = async (token, cal, eventId, body) => {
+      if (eventId === stuck!.id) throw new GoogleError("Google 400: Invalid value", 400);
+      return original(token, cal, eventId, body);
+    };
+    try {
+      await expect(sync(anna)).rejects.toThrow();
+    } finally {
+      fake.patchEvent = original;
+    }
+    expect(fake.events("cal1").map((e) => e.summary).sort()).toEqual(["Blur", "Coldplay", "Muse"]);
+    expect(await links()).toHaveLength(3);
+    expect((await conn(anna)).lastError).toBe("Some concerts could not be synced: 1 failed. Google 400: Invalid value");
+  });
+
+  it("an event that fails to import doesn't stop the others and is retried", async () => {
+    const anna = await connectedUser("anna@example.com");
+    fake.userAdds("cal1", { summary: "Broken", start: { dateTime: "not a date" }, end: { dateTime: "not a date" } });
+    fake.userAdds("cal1", { summary: "Muse", start: { dateTime: future(3) }, end: { dateTime: future(4) } });
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await expect(sync(anna)).rejects.toThrow();
+      expect((await s.db.select().from(concerts)).map((c) => c.artist)).toEqual(["Muse"]);
+      // The token is not advanced: the next run reads everything again and doesn't duplicate.
+      expect((await conn(anna)).syncToken).toBeNull();
+      expect((await conn(anna)).lastError).toBe("Some concerts could not be synced: 1 failed. Unexpected error.");
+      await expect(sync(anna)).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await s.db.select().from(concerts)).map((c) => c.artist)).toEqual(["Muse"]);
+    expect(fake.events("cal1")).toHaveLength(2);
+  });
+
+  it("a 403 on insert marks the calendar unavailable", async () => {
+    const anna = await connectedUser("anna@example.com");
+    await create(anna);
+    fake.failNext("insertEvent", new GoogleError("Google 403: Forbidden", 403));
+    await expect(sync(anna)).resolves.toBeUndefined();
+    expect(await conn(anna)).toMatchObject({
+      status: "calendar_unavailable",
+      lastError: "The chosen calendar is gone or no longer writable. Pick another calendar.",
+    });
   });
 });

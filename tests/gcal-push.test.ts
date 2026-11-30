@@ -174,7 +174,9 @@ describe("google calendar push", () => {
     expect((await anna.api.patch(`/api/concerts/${c.id}`, { notes: "again" })).status).toBe(200);
     // Push alone: a pull would see the deletion first and cancel the concert.
     const [conn] = await s.db.select().from(gcalConnections).where(eq(gcalConnections.userId, anna.id));
-    await reconcile(s.gcal.deps, conn!, await accessToken(s.gcal.deps, anna.id));
+    const failures = { count: 0 };
+    await reconcile(s.gcal.deps, conn!, await accessToken(s.gcal.deps, anna.id), failures);
+    expect(failures.count).toBe(0);
     const [now] = events();
     expect(now!.id).not.toBe(gone!.id);
     expect(now!.description).toBe("again");
