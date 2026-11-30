@@ -1,0 +1,235 @@
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { eq } from "drizzle-orm";
+import { concerts, gcalConnections, gcalLinks, notifications } from "../src/server/db/schema.js";
+import { GoogleAuthError, GoogleNotFoundError } from "../src/server/gcal/google.js";
+import { syncUser } from "../src/server/gcal/sync.js";
+import { FakeGoogleCalendar } from "./fakes/google-calendar.js";
+import { connect, connectActive, gcalCallback, startConnect } from "./gcal-helpers.js";
+import { resetDb, testServices, user } from "./helpers.js";
+
+const fake = new FakeGoogleCalendar();
+const s = await testServices({ GOOGLE_CLIENT_ID: "cid", GOOGLE_CLIENT_SECRET: "sec" }, { google: fake });
+afterAll(() => s.close());
+beforeEach(async () => {
+  await resetDb(s.db);
+  s.jobs.queue.length = 0;
+  fake.restoreAccess();
+  fake.calls.length = 0;
+  for (const id of ["cal1", "cal2"]) {
+    fake.removeCalendar(id);
+    fake.addCalendar({ id, summary: id, timeZone: "Europe/Amsterdam" });
+  }
+});
+
+type U = Awaited<ReturnType<typeof user>>;
+
+const future = (days: number) => new Date(Date.now() + days * 86400_000).toISOString();
+
+async function create(u: U, over: Record<string, unknown> = {}) {
+  const res = await u.api.post("/api/concerts", {
+    artist: "Foo Fighters",
+    venue: "Ziggo Dome",
+    city: "Amsterdam",
+    country: "NL",
+    startsAt: future(30),
+    ...over,
+  });
+  expect(res.status).toBe(201);
+  return (await res.json()) as { id: string };
+}
+
+const sync = (u: U) => syncUser(s.gcal.deps, u.id);
+const conn = async (u: U) => (await s.db.select().from(gcalConnections).where(eq(gcalConnections.userId, u.id)))[0]!;
+const links = () => s.db.select().from(gcalLinks);
+const reconnectNotes = (u: U) => s.db.select().from(notifications).where(eq(notifications.userId, u.id));
+
+async function connectedUser(email: string, cal = "cal1") {
+  const u = await user(s, email);
+  await connectActive(s, u, cal);
+  return u;
+}
+
+describe("google calendar change calendar", () => {
+  it("moves linked events to the new calendar", async () => {
+    const anna = await connectedUser("anna@example.com");
+    await create(anna, { artist: "Muse" });
+    await create(anna, { artist: "Coldplay" });
+    await sync(anna);
+    const ids = fake.events("cal1").map((e) => e.id).sort();
+    expect(ids).toHaveLength(2);
+    const stray = fake.userAdds("cal1", { summary: "Dentist" });
+
+    expect((await anna.api.put("/api/gcal/calendar", { calendarId: "cal2" })).status).toBe(200);
+    expect(fake.events("cal2").map((e) => e.id).sort()).toEqual(ids);
+    expect(fake.events("cal1").map((e) => e.id)).toEqual([stray.id]);
+
+    await sync(anna);
+    expect(fake.events("cal2")).toHaveLength(2);
+    expect(await links()).toHaveLength(2);
+    expect((await conn(anna)).calendarId).toBe("cal2");
+  });
+
+  it("deletes removed-by-user links instead of moving them", async () => {
+    const anna = await connectedUser("anna@example.com");
+    await create(anna);
+    await sync(anna);
+    await s.db.update(gcalLinks).set({ removedByUser: true });
+
+    await anna.api.put("/api/gcal/calendar", { calendarId: "cal2" });
+    expect(await links()).toHaveLength(0);
+    expect(fake.calls).not.toContain("moveEvent");
+  });
+
+  it("imports what the new calendar already has without duplicating", async () => {
+    const anna = await connectedUser("anna@example.com");
+    const c = await create(anna, { artist: "Muse", startsAt: "2026-12-05T19:00:00.000Z" });
+    await sync(anna);
+    expect(fake.events("cal1")).toHaveLength(1);
+    // The new calendar already holds the same show, added by hand.
+    fake.userAdds("cal2", {
+      summary: "Muse",
+      start: { dateTime: "2026-12-05T19:00:00Z" },
+      end: { dateTime: "2026-12-05T22:00:00Z" },
+    });
+    // The old event vanishes, so the move can't carry it.
+    fake.userDeletes("cal1", fake.events("cal1")[0]!.id);
+    await sync(anna);
+    await anna.api.put("/api/gcal/calendar", { calendarId: "cal2" });
+    await sync(anna);
+    await sync(anna);
+
+    expect(fake.events("cal2")).toHaveLength(1);
+    expect(await s.db.select().from(concerts)).toHaveLength(1);
+    const all = await links();
+    expect(all).toHaveLength(1);
+    expect(all[0]!.concertId).toBe(c.id);
+  });
+
+  it("drops the old links and re-pushes when the old calendar is gone", async () => {
+    const anna = await connectedUser("anna@example.com");
+    await create(anna);
+    await sync(anna);
+    fake.removeCalendar("cal1");
+    await sync(anna);
+    expect((await conn(anna)).status).toBe("calendar_unavailable");
+
+    expect((await anna.api.put("/api/gcal/calendar", { calendarId: "cal2" })).status).toBe(200);
+    expect(await links()).toHaveLength(0);
+    expect(fake.calls).not.toContain("moveEvent");
+    expect((await conn(anna)).status).toBe("active");
+    await sync(anna);
+    expect(fake.events("cal2")).toHaveLength(1);
+    expect(await links()).toHaveLength(1);
+  });
+
+  it("drops links when moving finds the source calendar gone", async () => {
+    const anna = await connectedUser("anna@example.com");
+    await create(anna);
+    await sync(anna);
+    fake.removeCalendar("cal1");
+
+    expect((await anna.api.put("/api/gcal/calendar", { calendarId: "cal2" })).status).toBe(200);
+    expect(await links()).toHaveLength(0);
+    await sync(anna);
+    expect(fake.events("cal2")).toHaveLength(1);
+  });
+});
+
+describe("google calendar failures", () => {
+  it("a revoked token marks needs_reconnect and notifies once", async () => {
+    const anna = await connectedUser("anna@example.com");
+    await create(anna);
+    fake.revokeAll();
+    await sync(anna);
+    expect(await conn(anna)).toMatchObject({
+      status: "needs_reconnect",
+      lastError: "Google access was revoked. Reconnect to keep syncing.",
+    });
+    expect(await reconnectNotes(anna)).toHaveLength(1);
+    expect((await reconnectNotes(anna))[0]).toMatchObject({ type: "gcal_reconnect", payload: {} });
+    expect((await conn(anna)).reconnectNotifiedAt).not.toBeNull();
+
+    await expect(sync(anna)).resolves.toBeUndefined();
+    // An inactive connection isn't synced at all, and still only one notification exists.
+    expect(await reconnectNotes(anna)).toHaveLength(1);
+  });
+
+  it("an auth error on an active connection doesn't notify twice", async () => {
+    const anna = await connectedUser("anna@example.com");
+    fake.revokeAll();
+    await sync(anna);
+    await s.db.update(gcalConnections).set({ status: "active" }).where(eq(gcalConnections.userId, anna.id));
+    await expect(sync(anna)).resolves.toBeUndefined();
+    expect(await reconnectNotes(anna)).toHaveLength(1);
+  });
+
+  it("a removed calendar marks calendar_unavailable", async () => {
+    const anna = await connectedUser("anna@example.com");
+    fake.removeCalendar("cal1");
+    await expect(sync(anna)).resolves.toBeUndefined();
+    expect(await conn(anna)).toMatchObject({
+      status: "calendar_unavailable",
+      lastError: "The chosen calendar is gone or no longer writable. Pick another calendar.",
+    });
+    expect(await reconnectNotes(anna)).toHaveLength(1);
+  });
+
+  it("a vanished single event is not mistaken for a missing calendar", async () => {
+    const anna = await connectedUser("anna@example.com");
+    const c = await create(anna);
+    await sync(anna);
+    expect((await anna.api.patch(`/api/concerts/${c.id}`, { venue: "AFAS Live" })).status).toBe(200);
+    fake.failNext("patchEvent", new GoogleNotFoundError("no event"));
+    await sync(anna);
+    expect((await conn(anna)).status).toBe("active");
+    expect(fake.events("cal1")).toHaveLength(2);
+    expect(await reconnectNotes(anna)).toHaveLength(0);
+  });
+
+  it("a transient error is recorded and rethrown, then cleared", async () => {
+    const anna = await connectedUser("anna@example.com");
+    fake.failNext("listEvents", new Error("boom"));
+    await expect(sync(anna)).rejects.toThrow("boom");
+    expect(await conn(anna)).toMatchObject({ status: "active", lastError: "boom" });
+    await sync(anna);
+    expect((await conn(anna)).lastError).toBeNull();
+  });
+});
+
+describe("google calendar reconnect", () => {
+  it("reconnecting clears needs_reconnect, resets the notice and syncs again", async () => {
+    const anna = await connectedUser("anna@example.com");
+    await s.db.update(gcalConnections).set({ accessTokenExpiresAt: new Date(Date.now() - 1000) }).where(eq(gcalConnections.userId, anna.id));
+    fake.failNext("refresh", new GoogleAuthError("invalid_grant"));
+    await sync(anna);
+    expect((await conn(anna)).status).toBe("needs_reconnect");
+    s.jobs.queue.length = 0;
+
+    expect((await connect(s, anna, "again")).headers.get("location")).toBe("/settings?gcal=connected");
+    expect(await conn(anna)).toMatchObject({ status: "active", lastError: null, reconnectNotifiedAt: null, calendarId: "cal1" });
+    const jobs = s.jobs.queue.filter((j) => j.name === "gcal-sync");
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]!.data).toEqual({ userId: anna.id });
+  });
+
+  it("a first connect without a calendar doesn't enqueue a sync", async () => {
+    const anna = await user(s, "anna@example.com");
+    await connect(s, anna);
+    expect(s.jobs.queue).toHaveLength(0);
+  });
+
+  it("an unexpected error in the callback redirects instead of a 500", async () => {
+    const anna = await user(s, "anna@example.com");
+    const { cookie, state } = await startConnect(anna);
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      fake.failNext("exchangeCode", new Error("google is down"));
+      const res = await gcalCallback(s, `code=abc&state=${state}`, cookie);
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toBe("/settings?gcal=error");
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

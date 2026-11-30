@@ -1,20 +1,57 @@
-import { and, eq, ne, notInArray } from "drizzle-orm";
-import { concertMembers, concerts, gcalConnections, gcalLinks } from "../db/schema.js";
+import { and, eq, isNull, ne, notInArray } from "drizzle-orm";
+import { concertMembers, concerts, gcalConnections, gcalLinks, notifications } from "../db/schema.js";
 import { accessToken, touchUsers, type Connection, type GcalDeps } from "./connection.js";
-import { GoogleGoneError, GoogleNotFoundError, type GEvent } from "./google.js";
+import { GoogleAuthError, GoogleGoneError, GoogleNotFoundError, type GEvent } from "./google.js";
 import { eventArtist, fromEvent, mappedHash, sameConcertKey, toEventBody } from "./mapping.js";
 
 type Concert = typeof concerts.$inferSelect;
 type Link = typeof gcalLinks.$inferSelect;
 
-/** Syncs one user's calendar. Quietly does nothing unless the connection is active with a calendar. */
+/** The chosen calendar itself is gone (as opposed to one event in it). */
+class CalendarGoneError extends Error {}
+
+const REVOKED = "Google access was revoked. Reconnect to keep syncing.";
+const CALENDAR_GONE = "The chosen calendar is gone or no longer writable. Pick another calendar.";
+
+/**
+ * Syncs one user's calendar. Quietly does nothing unless the connection is active with a calendar.
+ * A revoked grant or a missing calendar is recorded and ends the sync without an error, since a retry can't
+ * fix it; any other failure is recorded and rethrown so the job retries.
+ */
 export async function syncUser(d: GcalDeps, userId: string, now = new Date()): Promise<void> {
   const [conn] = await d.db.select().from(gcalConnections).where(eq(gcalConnections.userId, userId));
   if (!conn || conn.status !== "active" || !conn.calendarId) return;
-  const token = await accessToken(d, userId);
-  await pull(d, conn, token, now);
-  await reconcile(d, conn, token);
+  try {
+    const token = await accessToken(d, userId);
+    await pull(d, conn, token, now);
+    await reconcile(d, conn, token);
+  } catch (e) {
+    if (e instanceof GoogleAuthError) return needAttention(d, userId, "needs_reconnect", REVOKED, now);
+    if (e instanceof CalendarGoneError) return needAttention(d, userId, "calendar_unavailable", CALENDAR_GONE, now);
+    const message = String((e as Error)?.message ?? e).slice(0, 500);
+    await d.db.update(gcalConnections).set({ lastError: message }).where(eq(gcalConnections.userId, userId));
+    throw e;
+  }
   await d.db.update(gcalConnections).set({ lastSyncedAt: now, lastError: null }).where(eq(gcalConnections.userId, userId));
+}
+
+/** Stops syncing until the user acts, and tells them once (until they reconnect or pick a calendar). */
+async function needAttention(
+  d: GcalDeps,
+  userId: string,
+  status: "needs_reconnect" | "calendar_unavailable",
+  lastError: string,
+  now: Date,
+): Promise<void> {
+  await d.db.transaction(async (tx) => {
+    await tx.update(gcalConnections).set({ status, lastError }).where(eq(gcalConnections.userId, userId));
+    const first = await tx
+      .update(gcalConnections)
+      .set({ reconnectNotifiedAt: now })
+      .where(and(eq(gcalConnections.userId, userId), isNull(gcalConnections.reconnectNotifiedAt)))
+      .returning({ userId: gcalConnections.userId });
+    if (first.length) await tx.insert(notifications).values({ userId, type: "gcal_reconnect", payload: {} });
+  });
 }
 
 /**
@@ -132,7 +169,11 @@ export async function pull(d: GcalDeps, conn: Connection, token: string, now: Da
 async function readPages(st: PullState, syncToken: string | undefined): Promise<string | undefined> {
   let pageToken: string | undefined;
   for (;;) {
-    const page = await st.d.google.listEvents(st.token, st.conn.calendarId!, pageToken ? { pageToken } : { syncToken });
+    const page = await st.d.google
+      .listEvents(st.token, st.conn.calendarId!, pageToken ? { pageToken } : { syncToken })
+      .catch((e) => {
+        throw e instanceof GoogleNotFoundError ? new CalendarGoneError(e.message) : e;
+      });
     for (const ev of page.items) await pullEvent(st, ev);
     if (!page.nextPageToken) return page.nextSyncToken;
     pageToken = page.nextPageToken;

@@ -52,8 +52,8 @@ export function gcalRoutes(deps: AppDeps) {
     try {
       await completeOAuth(d, currentUser(c).id, code);
     } catch (e) {
-      if (e instanceof GoogleAuthError) return c.redirect("/settings?gcal=error", 302);
-      throw e;
+      if (!(e instanceof GoogleAuthError)) console.error("[gcal] callback failed", e);
+      return c.redirect("/settings?gcal=error", 302);
     }
     return c.redirect("/settings?gcal=connected", 302);
   });

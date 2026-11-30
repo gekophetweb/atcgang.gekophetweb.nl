@@ -84,6 +84,11 @@ export class FakeGoogleCalendar implements GoogleCalendarApi {
     this.revoked = true;
   }
 
+  /** Undoes revokeAll. */
+  restoreAccess(): void {
+    this.revoked = false;
+  }
+
   /** The next call to `method` throws `err`, once. */
   failNext(method: string, err: Error): void {
     this.failures.set(method, [...(this.failures.get(method) ?? []), err]);

@@ -5,7 +5,7 @@ import type { Db } from "../db/client.js";
 import { gcalConnections, gcalLinks } from "../db/schema.js";
 import type { Jobs } from "../lib/jobs.js";
 import { decrypt, encrypt, ssoReady, type SettingsStore } from "../settings.js";
-import { GoogleAuthError, type GoogleCalendarApi, type OAuthClient } from "./google.js";
+import { GoogleAuthError, GoogleNotFoundError, type GoogleCalendarApi, type OAuthClient } from "./google.js";
 
 export interface GcalDeps {
   db: Db;
@@ -95,6 +95,8 @@ export async function completeOAuth(d: GcalDeps, userId: string, code: string): 
     .insert(gcalConnections)
     .values({ userId, ...values })
     .onConflictDoUpdate({ target: gcalConnections.userId, set: values });
+  // A reconnect picks up where it left off.
+  if (existing?.calendarId) await touchUsers(d, [userId]);
 }
 
 /** A valid access token, refreshed first when it has under a minute left. */
@@ -125,12 +127,45 @@ export async function writableCalendars(d: GcalDeps, userId: string): Promise<{ 
 }
 
 export async function chooseCalendar(d: GcalDeps, userId: string, calendarId: string): Promise<void> {
-  const cal = (await d.google.listCalendars(await accessToken(d, userId))).find((c) => c.id === calendarId);
+  const token = await accessToken(d, userId);
+  const cal = (await d.google.listCalendars(token)).find((c) => c.id === calendarId);
   if (!cal) throw new HTTPException(400, { message: "Calendar not found" });
+  const row = await find(d, userId);
+  if (row?.calendarId && row.calendarId !== cal.id) await leaveCalendar(d, row, token, cal.id);
   await d.db
     .update(gcalConnections)
-    .set({ calendarId: cal.id, calendarName: cal.summary, timeZone: cal.timeZone, syncToken: null, status: "active", lastError: null })
+    .set({
+      calendarId: cal.id,
+      calendarName: cal.summary,
+      timeZone: cal.timeZone,
+      syncToken: null,
+      status: "active",
+      lastError: null,
+      reconnectNotifiedAt: null,
+    })
     .where(eq(gcalConnections.userId, userId));
+}
+
+/**
+ * Moves the user's linked events from the old calendar to the new one. Links the user removed, links of
+ * events that are gone and every link of an unreachable calendar are deleted: the next sync re-pushes what
+ * is still in scope and matching keeps that from duplicating anything the new calendar already has.
+ */
+async function leaveCalendar(d: GcalDeps, row: Connection, token: string, destinationId: string): Promise<void> {
+  const links = await d.db.select().from(gcalLinks).where(eq(gcalLinks.userId, row.userId));
+  const reachable = row.status !== "calendar_unavailable";
+  for (const link of links) {
+    if (reachable && !link.removedByUser) {
+      try {
+        const ev = await d.google.moveEvent(token, row.calendarId!, link.eventId, destinationId);
+        await d.db.update(gcalLinks).set({ etag: ev.etag }).where(eq(gcalLinks.id, link.id));
+        continue;
+      } catch (e) {
+        if (!(e instanceof GoogleNotFoundError)) throw e;
+      }
+    }
+    await d.db.delete(gcalLinks).where(eq(gcalLinks.id, link.id));
+  }
 }
 
 /** Forgets the connection and its links. Events already in the user's calendar stay untouched. */
