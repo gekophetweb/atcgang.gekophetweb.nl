@@ -1,11 +1,11 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
 import { gcalConnections, gcalLinks } from "../db/schema.js";
 import type { Jobs } from "../lib/jobs.js";
 import { decrypt, encrypt, ssoReady, type SettingsStore } from "../settings.js";
-import { GoogleAuthError, GoogleNotFoundError, type GoogleCalendarApi, type OAuthClient } from "./google.js";
+import { GoogleAuthError, GoogleNotFoundError, type GCalendar, type GoogleCalendarApi, type OAuthClient } from "./google.js";
 
 export interface GcalDeps {
   db: Db;
@@ -32,8 +32,11 @@ const EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events";
 const REFRESH_MARGIN_MS = 60_000;
 const SYNC_DEBOUNCE_MS = 5000;
 
-/** Queues a debounced sync for each of these users that has an active connection. */
-export async function touchUsers(d: GcalDeps, ids: string[]): Promise<void> {
+/**
+ * Queues a sync for each of these users that has an active connection, after `delayMs` (debounced: the
+ * gcal-sync queue keeps at most one queued job per user).
+ */
+export async function touchUsers(d: GcalDeps, ids: string[], { delayMs = SYNC_DEBOUNCE_MS } = {}): Promise<void> {
   const unique = [...new Set(ids)];
   if (!unique.length) return;
   const rows = await d.db
@@ -41,8 +44,35 @@ export async function touchUsers(d: GcalDeps, ids: string[]): Promise<void> {
     .from(gcalConnections)
     .where(and(inArray(gcalConnections.userId, unique), eq(gcalConnections.status, "active")));
   for (const { userId } of rows) {
-    await d.jobs.send("gcal-sync", { userId }, { startAfter: new Date(Date.now() + SYNC_DEBOUNCE_MS), singletonKey: `gcal:${userId}` });
+    await d.jobs.send("gcal-sync", { userId }, {
+      ...(delayMs > 0 ? { startAfter: new Date(Date.now() + delayMs) } : {}),
+      singletonKey: `gcal:${userId}`,
+    });
   }
+}
+
+const LEASE = sql`now() + interval '10 minutes'`;
+
+/**
+ * Takes the user's sync lease, which a sync or a calendar move holds so neither overlaps another. False
+ * while someone else holds it; an expired lease (a holder that crashed) is taken over.
+ */
+export async function takeLease(d: GcalDeps, userId: string): Promise<boolean> {
+  const rows = await d.db
+    .update(gcalConnections)
+    .set({ syncingUntil: LEASE })
+    .where(
+      and(
+        eq(gcalConnections.userId, userId),
+        or(isNull(gcalConnections.syncingUntil), lt(gcalConnections.syncingUntil, sql`now()`)),
+      ),
+    )
+    .returning({ userId: gcalConnections.userId });
+  return rows.length > 0;
+}
+
+export async function releaseLease(d: GcalDeps, userId: string): Promise<void> {
+  await d.db.update(gcalConnections).set({ syncingUntil: null }).where(eq(gcalConnections.userId, userId));
 }
 
 /** The Google OAuth client, or null when Google sign-in is not configured. */
@@ -130,6 +160,16 @@ export async function chooseCalendar(d: GcalDeps, userId: string, calendarId: st
   const token = await accessToken(d, userId);
   const cal = (await d.google.listCalendars(token)).find((c) => c.id === calendarId);
   if (!cal) throw new HTTPException(400, { message: "Calendar not found" });
+  // A sync running during the move would see the moved events as deleted.
+  if (!(await takeLease(d, userId))) throw new HTTPException(409, { message: "A sync is running. Try again in a moment." });
+  try {
+    await switchCalendar(d, userId, token, cal);
+  } finally {
+    await releaseLease(d, userId);
+  }
+}
+
+async function switchCalendar(d: GcalDeps, userId: string, token: string, cal: GCalendar): Promise<void> {
   const row = await find(d, userId);
   if (row?.calendarId && row.calendarId !== cal.id) await leaveCalendar(d, row, token, cal.id);
   await d.db

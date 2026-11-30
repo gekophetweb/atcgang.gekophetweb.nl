@@ -339,3 +339,55 @@ describe("google calendar per-item failures", () => {
     });
   });
 });
+
+describe("google calendar sync lease", () => {
+  const hold = (u: U, until: Date) =>
+    s.db.update(gcalConnections).set({ syncingUntil: until }).where(eq(gcalConnections.userId, u.id));
+
+  it("a held lease makes a sync a no-op that queues one retry", async () => {
+    const anna = await connectedUser("anna@example.com");
+    await create(anna);
+    s.jobs.queue.length = 0;
+    await hold(anna, new Date(Date.now() + 60_000));
+    fake.calls.length = 0;
+    await expect(sync(anna)).resolves.toBeUndefined();
+    await expect(sync(anna)).resolves.toBeUndefined();
+    expect(fake.calls).not.toContain("listEvents");
+    expect(fake.events("cal1")).toHaveLength(0);
+    expect(s.jobs.queue.filter((j) => j.name === "gcal-sync")).toHaveLength(1);
+  });
+
+  it("a held lease makes choosing a calendar a 409", async () => {
+    const anna = await connectedUser("anna@example.com");
+    await hold(anna, new Date(Date.now() + 60_000));
+    const res = await anna.api.put("/api/gcal/calendar", { calendarId: "cal2" });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "A sync is running. Try again in a moment." });
+    expect((await conn(anna)).calendarId).toBe("cal1");
+  });
+
+  it("the lease is released after a sync that throws", async () => {
+    const anna = await connectedUser("anna@example.com");
+    fake.failNext("listEvents", new GoogleError("Google 500: backend error", 500));
+    await expect(sync(anna)).rejects.toThrow();
+    expect((await conn(anna)).syncingUntil).toBeNull();
+    await create(anna);
+    await sync(anna);
+    expect(fake.events("cal1")).toHaveLength(1);
+  });
+
+  it("an expired lease is taken over", async () => {
+    const anna = await connectedUser("anna@example.com");
+    await create(anna);
+    await hold(anna, new Date(Date.now() - 1000));
+    await sync(anna);
+    expect(fake.events("cal1")).toHaveLength(1);
+    expect((await conn(anna)).syncingUntil).toBeNull();
+  });
+
+  it("choosing a calendar releases the lease", async () => {
+    const anna = await connectedUser("anna@example.com");
+    expect((await anna.api.put("/api/gcal/calendar", { calendarId: "cal2" })).status).toBe(200);
+    expect((await conn(anna)).syncingUntil).toBeNull();
+  });
+});

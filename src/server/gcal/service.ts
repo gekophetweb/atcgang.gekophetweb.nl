@@ -5,8 +5,8 @@ import { syncUser } from "./sync.js";
 
 export type Gcal = {
   deps: GcalDeps;
-  /** Queues a debounced sync for each of these users that has an active connection. */
-  touchUsers(ids: string[]): Promise<void>;
+  /** Queues a sync (debounced unless delayMs is 0) for each of these users that has an active connection. */
+  touchUsers(ids: string[], opts?: { delayMs?: number }): Promise<void>;
   /** Members of the concert whose Google Calendar connection is active. */
   connectedMembers(concertId: string): Promise<string[]>;
   touchConcert(concertId: string): Promise<void>;
@@ -24,7 +24,7 @@ export function createGcal(d: GcalDeps): Gcal {
 
   const gcal: Gcal = {
     deps: d,
-    touchUsers: (ids) => touchUsers(d, ids),
+    touchUsers: (ids, opts) => touchUsers(d, ids, opts),
     async connectedMembers(concertId) {
       const members = await d.db.select({ userId: concertMembers.userId }).from(concertMembers).where(eq(concertMembers.concertId, concertId));
       return active(members.map((m) => m.userId));
@@ -34,7 +34,8 @@ export function createGcal(d: GcalDeps): Gcal {
     },
   };
 
-  d.jobs.register("gcal-sync", (data) => syncUser(d, String(data.userId)));
+  // short: at most one queued sync per user (singletonKey), so a burst of changes runs one sync.
+  d.jobs.register("gcal-sync", (data) => syncUser(d, String(data.userId)), { policy: "short" });
   d.jobs.register("gcal-sync-all", async () => {
     const rows = await d.db.select({ userId: gcalConnections.userId }).from(gcalConnections).where(eq(gcalConnections.status, "active"));
     await gcal.touchUsers(rows.map((r) => r.userId));

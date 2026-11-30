@@ -482,6 +482,11 @@ export const gcalConnections = pgTable("gcal_connections", {
   lastSyncedAt: ts(),
   lastError: text(),
   reconnectNotifiedAt: ts(),
+  /** A sync or a calendar move holds the connection until then; a lease, so a crashed holder expires. */
+  syncingUntil: ts(),
+  /** The calendar an unfinished calendar move was moving to. */
+  movingTo: text(),
+  movingToName: text(),
   createdAt: created(),
   updatedAt: updated(),
 });

@@ -75,7 +75,7 @@ export function gcalRoutes(deps: AppDeps) {
   });
 
   r.post("/gcal/sync", async (c) => {
-    await gcal.touchUsers([currentUser(c).id]);
+    await gcal.touchUsers([currentUser(c).id], { delayMs: 0 });
     return c.body(null, 202);
   });
 

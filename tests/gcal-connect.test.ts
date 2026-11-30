@@ -117,6 +117,8 @@ describe("google calendar connection", () => {
     s.jobs.queue.length = 0;
     expect((await anna.api.post("/api/gcal/sync")).status).toBe(202);
     expect(s.jobs.queue).toHaveLength(1);
+    // Sync now runs right away, not after the debounce of a concert change.
+    expect(s.jobs.queue[0]!.runAt).toBeLessThanOrEqual(Date.now());
   });
 
   it("disconnect removes connection and links but not events", async () => {

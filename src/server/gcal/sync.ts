@@ -1,6 +1,6 @@
 import { and, eq, isNull, ne, notInArray } from "drizzle-orm";
 import { concertMembers, concerts, gcalConnections, gcalLinks, notifications } from "../db/schema.js";
-import { accessToken, touchUsers, type Connection, type GcalDeps } from "./connection.js";
+import { accessToken, releaseLease, takeLease, touchUsers, type Connection, type GcalDeps } from "./connection.js";
 import { GoogleAuthError, GoogleError, GoogleGoneError, GoogleNotFoundError, type GEvent, type GEventBody } from "./google.js";
 import { eventArtist, fromEvent, mappedHash, sameConcertKey, toEventBody } from "./mapping.js";
 
@@ -17,10 +17,30 @@ const CALENDAR_GONE = "The chosen calendar is gone or no longer writable. Pick a
  * Syncs one user's calendar. Quietly does nothing unless the connection is active with a calendar.
  * A revoked grant or a missing calendar is recorded and ends the sync without an error, since a retry can't
  * fix it; any other failure is recorded and rethrown so the job retries.
+ *
+ * A run holds the user's sync lease, so it never overlaps another run or a calendar move. When the lease is
+ * held, it does nothing and queues one more run for later.
  */
 export async function syncUser(d: GcalDeps, userId: string, now = new Date()): Promise<void> {
-  const [conn] = await d.db.select().from(gcalConnections).where(eq(gcalConnections.userId, userId));
-  if (!conn || conn.status !== "active" || !conn.calendarId) return;
+  const active = (c: Connection | undefined): c is Connection => c?.status === "active" && !!c.calendarId;
+  if (!active(await findConnection(d, userId))) return;
+  if (!(await takeLease(d, userId))) return touchUsers(d, [userId]);
+  try {
+    // Read again under the lease: a calendar move may have just finished.
+    const conn = await findConnection(d, userId);
+    if (active(conn)) await run(d, conn, now);
+  } finally {
+    await releaseLease(d, userId);
+  }
+}
+
+async function findConnection(d: GcalDeps, userId: string): Promise<Connection | undefined> {
+  const [row] = await d.db.select().from(gcalConnections).where(eq(gcalConnections.userId, userId));
+  return row;
+}
+
+async function run(d: GcalDeps, conn: Connection, now: Date): Promise<void> {
+  const userId = conn.userId;
   const failures: Failures = { count: 0 };
   try {
     const token = await accessToken(d, userId);
