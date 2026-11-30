@@ -7,6 +7,7 @@ import type { Config } from "../config.js";
 import { labels, people } from "../db/schema.js";
 import {
   concertInput,
+  concertPatch,
   createConcert,
   deleteConcert,
   getConcert,
@@ -193,7 +194,7 @@ export function buildMcpServer(deps: McpDeps, user: McpUser) {
         rating: z.number().int().min(1).max(5).nullable().optional(),
       }),
     },
-    ({ id, ...patch }) => run(async () => updateConcert(db, user.id, id, concertInput.partial().parse(patch))),
+    ({ id, ...patch }) => run(async () => updateConcert(db, user.id, id, concertPatch.parse(patch))),
   );
 
   server.registerTool(
