@@ -10,6 +10,10 @@ export type MappedFields = Pick<
 >;
 
 const DEFAULT_LENGTH_MS = 3 * 60 * 60 * 1000;
+/** A concert needs an artist; an event without a title gets this one. */
+export const UNTITLED = "(untitled)";
+/** The longest notes a concert can hold. */
+const MAX_NOTES = 20000;
 const SEPARATOR = " – ";
 
 function summaryOf(c: Pick<Concert, "artist" | "title">): string {
@@ -60,14 +64,14 @@ export function fromEvent(e: GEvent, timeZone: string, current?: MappedFields): 
   }
 
   return {
-    artist,
+    artist: artist || UNTITLED,
     title,
     venue: place.venue,
     city: place.city,
     country: place.country,
     startsAt,
     endsAt,
-    notes: e.description ?? "",
+    notes: (e.description ?? "").slice(0, MAX_NOTES),
   };
 }
 

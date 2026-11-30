@@ -215,7 +215,7 @@ async function pullDeleted(st: PullState, ev: GEvent, link: Link): Promise<void>
   if (link.removedByUser) return;
   const m = link.concertId ? st.mine.get(link.concertId) : undefined;
   if (!m) return dropLink(st, link);
-  if (m.role === "owner" && m.c.startsAt > st.now) {
+  if (m.role === "owner" && m.c.startsAt > st.now && !isOff(m.c)) {
     const [c] = await st.d.db.update(concerts).set({ status: "cancelled" }).where(eq(concerts.id, m.c.id)).returning();
     st.mine.set(m.c.id, { ...m, c: c! });
     await dropLink(st, link);
@@ -256,6 +256,8 @@ async function pullNew(st: PullState, ev: GEvent): Promise<void> {
   const { d, conn, tz } = st;
   const marked = ev.extendedProperties?.private?.atcgangConcertId;
   const ours = marked ? st.mine.get(marked) : undefined;
+  // Another user's event in a calendar they share with U, or one of a concert U left or that is gone: not U's.
+  if (marked && !ours) return;
   if (ours && matchable(ours)) return take(st, ours, ev);
 
   const mapped = fromEvent(ev, tz);
@@ -266,7 +268,10 @@ async function pullNew(st: PullState, ev: GEvent): Promise<void> {
       (st.byConcert.get(m.c.id)?.removedByUser ?? true) &&
       sameConcertKey(m.c.artist, m.c.startsAt, tz) === key,
   );
-  const match = matches.find((m) => m.role !== "owner") ?? matches[0];
+  // The user's own concert keeps their event. An invited twin takes it only when no owned concert in scope
+  // matches: an invited twin of an owned concert isn't pushed, so linking the event to it would delete the event.
+  const match =
+    matches.find((m) => m.role === "owner" && !isOff(m.c)) ?? matches.find((m) => m.role !== "owner") ?? matches[0];
   if (match) return take(st, match, ev);
 
   const imported = await d.db.transaction(async (tx) => {

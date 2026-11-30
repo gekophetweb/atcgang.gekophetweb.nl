@@ -499,4 +499,62 @@ describe("google calendar pull", () => {
     expect(await list(anna)).toHaveLength(2);
     expect((await links()).map((l) => l.eventId).sort()).toEqual(["x_1", "x_2"]);
   });
+
+  it("with both twins, the user's own event goes to their owned concert and stays", async () => {
+    const anna = await user(s, "anna@example.com");
+    const bob = await user(s, "bob@example.com");
+    const mine = await create(anna, { artist: "Muse", startsAt: "2026-12-05T19:00:00Z" });
+    const theirs = await create(bob, { artist: "Muse", startsAt: "2026-12-05T19:00:00Z" });
+    await inviteAndAccept(bob, anna, theirs.id);
+    const own = fake.userAdds("cal", { summary: "Muse", ...timed("2026-12-05T19:00:00Z") });
+    await connectActive(s, anna, "cal");
+    await sync(anna);
+    await sync(anna);
+    expect(events().map((e) => e.id)).toEqual([own.id]);
+    const [link, ...rest] = await links();
+    expect(rest).toEqual([]);
+    expect(link).toMatchObject({ concertId: mine.id, eventId: own.id });
+  });
+
+  it("an event carrying the id of a concert the user is not a member of is skipped", async () => {
+    const anna = await connectedUser("anna@example.com");
+    const bob = await user(s, "bob@example.com");
+    const theirs = await create(bob, { artist: "Muse", startsAt: "2026-12-05T19:00:00Z" });
+    fake.userAdds("cal", {
+      summary: "Muse",
+      ...timed("2026-12-05T19:00:00Z"),
+      extendedProperties: { private: { atcgangConcertId: theirs.id } },
+    });
+    await sync(anna);
+    await sync(anna);
+    expect(await list(anna)).toEqual([]);
+    expect(await links()).toEqual([]);
+    expect(events()).toHaveLength(1);
+  });
+
+  it("deleting the event of an already skipped concert keeps it skipped", async () => {
+    const anna = await connectedUser("anna@example.com");
+    const c = await create(anna);
+    await sync(anna);
+    expect((await anna.api.patch(`/api/concerts/${c.id}`, { status: "skipped" })).status).toBe(200);
+    fake.userDeletes("cal", events()[0]!.id);
+    await sync(anna);
+    expect((await list(anna)).map((x) => x.status)).toEqual(["skipped"]);
+  });
+
+  it("an untitled event imports as (untitled)", async () => {
+    const anna = await connectedUser("anna@example.com");
+    fake.userAdds("cal", { ...timed(future(3)) });
+    fake.userAdds("cal", { summary: "  ", ...timed(future(4)) });
+    await sync(anna);
+    expect((await list(anna)).map((c) => c.artist)).toEqual(["(untitled)", "(untitled)"]);
+  });
+
+  it("imported notes are capped at 20000 characters", async () => {
+    const anna = await connectedUser("anna@example.com");
+    fake.userAdds("cal", { summary: "Muse", description: "x".repeat(25000), ...timed(future(3)) });
+    await sync(anna);
+    const [c] = await s.db.select().from(concerts);
+    expect(c!.notes).toHaveLength(20000);
+  });
 });
