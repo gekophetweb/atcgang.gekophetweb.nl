@@ -138,7 +138,8 @@ export class FakeGoogleCalendar implements GoogleCalendarApi {
       if (!/^v\d+$/.test(p.syncToken) || since < this.minValidToken) throw new GoogleGoneError("sync token expired");
       items = [...events.values()].filter((s) => s.version > since).map((s) => s.event);
     } else {
-      items = [...events.values()].map((s) => s.event).filter((e) => e.status !== "cancelled");
+      // Like Google with showDeleted=true, a full read also returns the tombstones of deleted events.
+      items = [...events.values()].map((s) => s.event);
     }
     return { items: items.map(clone), nextSyncToken: "v" + this.version };
   }

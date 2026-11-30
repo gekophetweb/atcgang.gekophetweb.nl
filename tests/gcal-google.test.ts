@@ -178,7 +178,11 @@ describe("FakeGoogleCalendar", () => {
       [b.id, "confirmed"],
     ]);
     expect(f.events("c").map((e) => e.id)).toEqual([b.id]);
-    expect((await f.listEvents("t", "c", {})).items.map((e) => e.id)).toEqual([b.id]);
+    // A full read returns tombstones too, as Google does with showDeleted=true.
+    expect((await f.listEvents("t", "c", {})).items.map((e) => [e.id, e.status])).toEqual([
+      [a.id, "cancelled"],
+      [b.id, "confirmed"],
+    ]);
     const again = await f.listEvents("t", "c", { syncToken: delta.nextSyncToken });
     expect(again.items).toEqual([]);
   });
