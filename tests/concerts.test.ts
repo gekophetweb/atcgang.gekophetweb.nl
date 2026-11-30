@@ -114,6 +114,13 @@ describe("concerts CRUD and privacy", () => {
     expect((await anna.api.get(`/api/concerts/${c.id}`)).status).toBe(404);
   });
 
+  it("a partial update leaves the other fields alone", async () => {
+    const anna = await user(s, "anna@example.com");
+    const c = await create(anna.api, { status: "attending", notes: "Front row" });
+    const res = await anna.api.patch(`/api/concerts/${c.id}`, { rating: 4 });
+    expect(await res.json()).toMatchObject({ rating: 4, status: "attending", notes: "Front row", venue: "Ziggo Dome", city: "Amsterdam", country: "NL" });
+  });
+
   it("limits how many concerts a new account adds per day", async () => {
     const anna = await user(s, "anna@example.com");
     for (let i = 0; i < NEW_ACCOUNT_DAILY_CONCERTS; i++) await create(anna.api, { artist: `Band ${i}` });

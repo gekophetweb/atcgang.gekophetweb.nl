@@ -38,19 +38,27 @@ export function concertRoutes(deps: AppDeps) {
 
   r.post("/concerts", async (c) => {
     const input = concertInput.parse(await c.req.json());
-    return c.json(await createConcert(db, currentUser(c), input), 201);
+    const created = await createConcert(db, currentUser(c), input);
+    await deps.gcal.touchConcert(created.id);
+    return c.json(created, 201);
   });
 
   r.get("/concerts/:id", async (c) => c.json(await getConcert(db, currentUser(c).id, c.req.param("id"))));
 
   r.patch("/concerts/:id", async (c) => {
     const patch = concertPatch.parse(await c.req.json());
-    return c.json(await updateConcert(db, currentUser(c).id, c.req.param("id"), patch));
+    const id = c.req.param("id");
+    const updated = await updateConcert(db, currentUser(c).id, id, patch);
+    await deps.gcal.touchConcert(id);
+    return c.json(updated);
   });
 
   r.delete("/concerts/:id", async (c) => {
     const id = c.req.param("id");
+    // Members are gone once the concert is deleted, so look them up first.
+    const members = await deps.gcal.connectedMembers(id);
     await deleteConcert(db, currentUser(c).id, id);
+    await deps.gcal.touchUsers(members);
     await storage.deletePrefix(`photos/${id}/`);
     return c.body(null, 204);
   });
@@ -91,7 +99,11 @@ export function concertRoutes(deps: AppDeps) {
     return c.body(null, 204);
   });
   r.delete("/concerts/:id/members/:userId", async (c) => {
-    await removeMember(db, currentUser(c).id, c.req.param("id"), c.req.param("userId"));
+    const id = c.req.param("id");
+    const removed = c.req.param("userId");
+    await removeMember(db, currentUser(c).id, id, removed);
+    await deps.gcal.touchConcert(id);
+    await deps.gcal.touchUsers([removed]);
     return c.body(null, 204);
   });
 
@@ -115,6 +127,7 @@ export function concertRoutes(deps: AppDeps) {
   r.post("/invites/:token/accept", async (c) => {
     const me = currentUser(c);
     const res = await acceptInvite(db, me.id, c.req.param("token"));
+    await deps.gcal.touchUsers([me.id]);
     if (!res.alreadyMember) await deps.notify.inviteAccepted(res.invitedBy, me, res.concertId);
     return c.json(res);
   });

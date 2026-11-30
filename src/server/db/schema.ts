@@ -458,3 +458,55 @@ export const oauthClientAssertion = pgTable("oauth_client_assertion", {
 					id: text('id').primaryKey(),
 					expiresAt: timestamp('expires_at', { withTimezone: true }).notNull()
 					});
+
+// ---------------------------------------------------------------------------
+// Google Calendar sync
+// ---------------------------------------------------------------------------
+
+export const gcalStatus = pgEnum("gcal_status", ["pending", "active", "needs_reconnect", "calendar_unavailable"]);
+
+export const gcalConnections = pgTable("gcal_connections", {
+  userId: text()
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  /** AES-GCM encrypted (see settings.ts encrypt) */
+  accessToken: text().notNull(),
+  refreshToken: text().notNull(),
+  accessTokenExpiresAt: ts().notNull(),
+  scope: text().notNull(),
+  calendarId: text(),
+  calendarName: text(),
+  timeZone: text(),
+  syncToken: text(),
+  status: gcalStatus().notNull().default("pending"),
+  lastSyncedAt: ts(),
+  lastError: text(),
+  reconnectNotifiedAt: ts(),
+  /** A sync or a calendar move holds the connection until then; a lease, so a crashed holder expires. */
+  syncingUntil: ts(),
+  /** The calendar an unfinished calendar move was moving to. */
+  movingTo: text(),
+  movingToName: text(),
+  createdAt: created(),
+  updatedAt: updated(),
+});
+
+export const gcalLinks = pgTable(
+  "gcal_links",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    userId: text()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** null = the concert is gone: an orphan whose event should be deleted */
+    concertId: uuid().references(() => concerts.id, { onDelete: "set null" }),
+    eventId: text().notNull(),
+    etag: text().notNull().default(""),
+    /** "" forces a push on the next reconcile */
+    appHash: text().notNull().default(""),
+    removedByUser: boolean().notNull().default(false),
+    createdAt: created(),
+    updatedAt: updated(),
+  },
+  (t) => [uniqueIndex().on(t.userId, t.eventId), uniqueIndex().on(t.userId, t.concertId)],
+);

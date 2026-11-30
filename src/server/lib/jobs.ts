@@ -1,6 +1,6 @@
-import { PgBoss } from "pg-boss";
+import { PgBoss, type QueuePolicy } from "pg-boss";
 
-export type JobName = "thumbnails" | "tag-emails" | "account-deletion" | "disk-check";
+export type JobName = "thumbnails" | "tag-emails" | "account-deletion" | "disk-check" | "gcal-sync" | "gcal-sync-all";
 type Handler = (data: Record<string, unknown>) => Promise<void>;
 
 export interface SendOpts {
@@ -8,9 +8,18 @@ export interface SendOpts {
   singletonKey?: string;
 }
 
+export interface QueueOpts {
+  /**
+   * pg-boss queue policy. `short` keeps at most one queued (not yet active) job per singletonKey: a send
+   * while one is queued is dropped, a send while one runs queues the next run. The default `standard`
+   * ignores singletonKey.
+   */
+  policy?: Extract<QueuePolicy, "standard" | "short">;
+}
+
 /** Background jobs. pg-boss in production (queue lives in Postgres); a manual queue in tests. */
 export interface Jobs {
-  register(name: JobName, handler: Handler): void;
+  register(name: JobName, handler: Handler, opts?: QueueOpts): void;
   send(name: JobName, data: Record<string, unknown>, opts?: SendOpts): Promise<void>;
   /** Runs `name` on a cron schedule (UTC). */
   schedule(name: JobName, cron: string): void;
@@ -20,17 +29,17 @@ export interface Jobs {
 
 export class PgBossJobs implements Jobs {
   private boss: PgBoss;
-  private handlers = new Map<JobName, Handler>();
+  private handlers = new Map<JobName, { handler: Handler; opts: QueueOpts }>();
   private started = false;
   private schedules: [JobName, string][] = [];
 
-  constructor(connectionString: string) {
-    this.boss = new PgBoss({ connectionString });
+  constructor(connectionString: string, opts: { schema?: string } = {}) {
+    this.boss = new PgBoss({ connectionString, ...(opts.schema ? { schema: opts.schema } : {}) });
     this.boss.on("error", (e) => console.error("[jobs]", e));
   }
 
-  register(name: JobName, handler: Handler) {
-    this.handlers.set(name, handler);
+  register(name: JobName, handler: Handler, opts: QueueOpts = {}) {
+    this.handlers.set(name, { handler, opts });
   }
 
   schedule(name: JobName, cron: string) {
@@ -49,8 +58,8 @@ export class PgBossJobs implements Jobs {
   async start() {
     await this.boss.start();
     this.started = true;
-    for (const [name, handler] of this.handlers) {
-      await this.boss.createQueue(name);
+    for (const [name, { handler, opts }] of this.handlers) {
+      await this.boss.createQueue(name, opts.policy ? { policy: opts.policy } : {});
       await this.boss.work<Record<string, unknown>>(name, async (jobs) => {
         for (const job of jobs) await handler(job.data);
       });
@@ -71,6 +80,10 @@ export class ManualJobs implements Jobs {
   register(name: JobName, handler: Handler) {
     this.handlers.set(name, handler);
   }
+  /**
+   * Mirrors a pg-boss `short` queue: a send is dropped only while a job with the same key is still queued.
+   * `drain` takes a job off the queue before running it, so a send during that run queues the next one.
+   */
   async send(name: JobName, data: Record<string, unknown>, opts: SendOpts = {}) {
     if (opts.singletonKey && this.queue.some((j) => j.name === name && j.key === opts.singletonKey)) return;
     this.queue.push({ name, data, runAt: opts.startAfter?.getTime() ?? 0, key: opts.singletonKey });

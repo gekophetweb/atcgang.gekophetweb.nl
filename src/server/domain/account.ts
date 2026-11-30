@@ -54,6 +54,10 @@ export async function mergeConcert(db: Db, storage: Storage, userId: string, sou
         .set({ notes: sql`case when ${concerts.notes} = '' then ${src!.notes} else ${concerts.notes} || E'\\n\\n' || ${src!.notes} end` })
         .where(eq(concerts.id, targetId));
     }
+    // A member who synced the source keeps that Google event for the target; the rest become orphans.
+    await tx.execute(sql`update gcal_links set concert_id = ${targetId}, app_hash = ''
+      where concert_id = ${sourceId}
+        and user_id not in (select user_id from gcal_links where concert_id = ${targetId})`);
     await tx.delete(concerts).where(eq(concerts.id, sourceId));
   });
   for (const p of moved) await movePhotoFiles(storage, sourceId, targetId, p.id);

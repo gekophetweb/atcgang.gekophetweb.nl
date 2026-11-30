@@ -11,11 +11,14 @@ import { PgBossJobs, type Jobs } from "./lib/jobs.js";
 import { makeThumbnails } from "./domain/photos.js";
 import { createNotifier } from "./domain/notifications.js";
 import { SettingsStore, ssoReady } from "./settings.js";
+import { FetchGoogleCalendar, type GoogleCalendarApi } from "./gcal/google.js";
+import { createGcal } from "./gcal/service.js";
 
 export interface ServiceOverrides {
   mailer?: Mailer;
   storage?: Storage;
   jobs?: Jobs;
+  google?: GoogleCalendarApi;
   otpLimits?: { perEmail: number; perIp: number };
 }
 
@@ -67,7 +70,9 @@ export async function createServices(config: Config, overrides: ServiceOverrides
     await db.update(users).set({ role: "admin" }).where(inArray(users.email, config.ADMIN_EMAILS));
   }
 
-  const app = createApp({ config, db, auth, mailer, providers: () => providers, storage, jobs, notify, settings });
+  const gcal = createGcal({ db, config, settings, jobs, google: overrides.google ?? new FetchGoogleCalendar() });
+
+  const app = createApp({ config, db, auth, mailer, providers: () => providers, storage, jobs, notify, settings, gcal });
   return {
     config,
     db,
@@ -81,6 +86,7 @@ export async function createServices(config: Config, overrides: ServiceOverrides
     storage,
     jobs,
     notify,
+    gcal,
     close: async () => {
       await jobs.stop();
       await sql.end({ timeout: 5 });

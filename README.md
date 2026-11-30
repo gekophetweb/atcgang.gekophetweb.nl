@@ -223,6 +223,16 @@ Cost: free. Time: about 10 minutes.
 8. Admin → Sign-in with SSO → **Google**: paste both, tick the Google checkbox, **Save**.
 9. Test: sign out → **Continue with Google**.
 
+### Google Calendar sync
+
+Optional. Uses the same Google Cloud project as the Google sign-in above, so it costs nothing extra. Time: about 5 minutes.
+
+1. **APIs & Services** → **Library** → enable **Google Calendar API**.
+2. **OAuth consent screen** → **Data access** → add the scopes `.../auth/calendar.events` and `.../auth/calendar.calendarlist.readonly`. Save.
+3. **Credentials** → the existing OAuth client → **Authorized redirect URIs** → add `https://<your domain>/api/gcal/callback`.
+4. **OAuth consent screen** → **Audience** → Publishing status **In production** (Testing mode drops the connection after 7 days). When connecting, Google shows "Google hasn't verified this app". Choose **Advanced** → **Go to ATC Gang**.
+5. In the app: **Settings** → **Google Calendar** → **Connect**, then pick the calendar.
+
 ### Microsoft (personal accounts and work/school accounts)
 
 Cost: free (a free Microsoft account is enough to get an Entra tenant). Time: about 10 minutes.

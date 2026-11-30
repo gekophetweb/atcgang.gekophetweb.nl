@@ -16,21 +16,30 @@ const url = z
   .nullish()
   .transform((v) => (v ? v : null));
 
-export const concertInput = z.object({
+const concertFields = z.object({
   artist: z.string().trim().min(1).max(200),
   title: optText,
-  venue: z.string().trim().max(200).default(""),
-  city: z.string().trim().max(120).default(""),
-  country: z.string().trim().max(120).default(""),
+  venue: z.string().trim().max(200),
+  city: z.string().trim().max(120),
+  country: z.string().trim().max(120),
   startsAt: z.coerce.date(),
   endsAt: z.coerce.date().nullish(),
-  status: z.enum(STATUSES).default("planned"),
+  status: z.enum(STATUSES),
   ticketInfo: optText,
   setlistUrl: url,
-  notes: z.string().max(20000).default(""),
+  notes: z.string().max(20000),
   rating: z.number().int().min(1).max(5).nullish(),
 });
-export const concertPatch = concertInput.partial();
+const f = concertFields.shape;
+export const concertInput = concertFields.extend({
+  venue: f.venue.default(""),
+  city: f.city.default(""),
+  country: f.country.default(""),
+  status: f.status.default("planned"),
+  notes: f.notes.default(""),
+});
+/** No defaults here: with zod 4 a default inside `.partial()` still fills in, which would reset omitted fields. */
+export const concertPatch = concertFields.partial();
 export type ConcertInput = z.infer<typeof concertInput>;
 
 export const concertFilters = z.object({

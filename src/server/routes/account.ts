@@ -10,9 +10,14 @@ export function accountRoutes(deps: AppDeps) {
   const { db, storage, jobs, config } = deps;
   const r = new Hono<Env>();
 
-  r.post("/concerts/:id/merge-into/:target", async (c) =>
-    c.json(await mergeConcert(db, storage, currentUser(c).id, c.req.param("id"), c.req.param("target"))),
-  );
+  r.post("/concerts/:id/merge-into/:target", async (c) => {
+    const [sourceId, targetId] = [c.req.param("id"), c.req.param("target")];
+    // The source disappears in the merge, so collect its members first.
+    const affected = new Set([...(await deps.gcal.connectedMembers(sourceId)), ...(await deps.gcal.connectedMembers(targetId))]);
+    const res = await mergeConcert(db, storage, currentUser(c).id, sourceId, targetId);
+    await deps.gcal.touchUsers([...affected]);
+    return c.json(res);
+  });
 
   r.get("/export", async (c) => {
     const me = currentUser(c);
