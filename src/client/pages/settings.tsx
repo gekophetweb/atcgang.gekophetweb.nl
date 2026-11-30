@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { authClient, PROVIDER_LABELS } from "../lib/auth";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { useMe } from "../layout";
 import { Button, Card, ErrorText, Input, Label, PageTitle, Select } from "../ui";
 
@@ -123,8 +123,12 @@ interface GcalStatus {
     calendarName: string | null;
     lastSyncedAt: string | null;
     lastError: string | null;
+    movingTo: { id: string; name: string } | null;
   };
 }
+
+/** The grant is gone or expired: only connecting again helps. */
+const needsReconnect = (e: unknown) => e instanceof ApiError && e.status === 409 && e.message === "Reconnect Google Calendar";
 
 const GCAL_MESSAGES: Record<string, string> = {
   connected: "Connected. Pick a calendar to sync with.",
@@ -151,7 +155,8 @@ function GoogleCalendar() {
   const { data } = useQuery({ queryKey: ["gcal"], queryFn: () => api.get<GcalStatus>("/gcal") });
   const [flash, setFlash] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
-  const [calendarId, setCalendarId] = useState("");
+  // null until the user picks one; "" is the empty "Choose a calendar…" option.
+  const [calendarId, setCalendarId] = useState<string | null>(null);
 
   // Google sends the user back with ?gcal=...; show the result once and clean the URL.
   useEffect(() => {
@@ -164,7 +169,9 @@ function GoogleCalendar() {
   }, []);
 
   const conn = data?.connection ?? null;
-  const picking = conn?.status === "pending" || conn?.status === "calendar_unavailable" || changing;
+  const movingTo = conn?.movingTo ?? null;
+  // An unfinished move can only be finished (or the connection dropped), so no picker then.
+  const picking = !movingTo && (conn?.status === "pending" || conn?.status === "calendar_unavailable" || changing);
   const { data: calendars, error: calendarsError } = useQuery({
     queryKey: ["gcal-calendars"],
     queryFn: () => api.get<{ id: string; name: string; primary: boolean }[]>("/gcal/calendars"),
@@ -176,6 +183,7 @@ function GoogleCalendar() {
     mutationFn: (id: string) => api.put("/gcal/calendar", { calendarId: id }),
     onSuccess: () => {
       setChanging(false);
+      setCalendarId(null);
       setFlash(null);
       return refresh();
     },
@@ -198,7 +206,16 @@ function GoogleCalendar() {
   const connect = () => {
     window.location.href = "/api/gcal/connect";
   };
-  const selected = calendarId || calendars?.find((c) => c.primary)?.id || calendars?.[0]?.id || "";
+  // Never preselect the primary calendar: one click would import someone's whole personal calendar.
+  const preselected =
+    calendars?.find((c) => c.id === conn?.calendarId)?.id ?? calendars?.find((c) => c.name.trim().toLowerCase() === "concerts")?.id ?? "";
+  const selected = calendarId ?? preselected;
+  const use = (id: string) => {
+    const primary = calendars?.find((c) => c.id === id)?.primary;
+    if (primary && !window.confirm("Every event in this calendar will become a concert in ATC Gang. Continue?")) return;
+    choose.mutate(id);
+  };
+  const reconnect = conn?.status === "needs_reconnect" || needsReconnect(calendarsError) || needsReconnect(choose.error);
 
   return (
     <Card className="space-y-3">
@@ -224,17 +241,26 @@ function GoogleCalendar() {
             </>
           )}
           {conn.lastError && <p className="text-sm text-red-400" role="alert">{conn.lastError}</p>}
+          {movingTo && (
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm text-zinc-300">Moving to {movingTo.name} didn't finish.</p>
+              <Button variant="primary" disabled={choose.isPending} onClick={() => choose.mutate(movingTo.id)}>
+                Finish moving
+              </Button>
+            </div>
+          )}
           {picking && (
             <form
               className="flex flex-wrap items-end gap-2"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (selected) choose.mutate(selected);
+                if (selected) use(selected);
               }}
             >
               <div className="min-w-60 flex-1">
                 <Label text="Calendar">
                   <Select value={selected} onChange={(e) => setCalendarId(e.target.value)} disabled={!calendars}>
+                    <option value="">Choose a calendar…</option>
                     {calendars?.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name}
@@ -247,7 +273,14 @@ function GoogleCalendar() {
                 Use this calendar
               </Button>
               {changing && (
-                <Button type="button" variant="ghost" onClick={() => setChanging(false)}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    setChanging(false);
+                    setCalendarId(null);
+                  }}
+                >
                   Cancel
                 </Button>
               )}
@@ -262,7 +295,11 @@ function GoogleCalendar() {
                 <Button onClick={() => setChanging(true)}>Change calendar</Button>
               </>
             )}
-            {conn.status === "needs_reconnect" && <Button variant="primary" onClick={connect}>Reconnect</Button>}
+            {reconnect && (
+              <Button variant="primary" onClick={connect}>
+                Reconnect
+              </Button>
+            )}
             <Button
               variant="ghost"
               disabled={disconnect.isPending}
