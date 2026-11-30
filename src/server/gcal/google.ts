@@ -61,11 +61,15 @@ export interface GoogleCalendarApi {
   moveEvent(token: string, calendarId: string, eventId: string, destinationId: string): Promise<GEvent>;
 }
 
-/** A failure Google reported; its message is fit to show the user. `status` is the HTTP status, when there is one. */
+/**
+ * A failure Google reported; its message is fit to show the user. `status` is the HTTP status, when there is one;
+ * `reasons` are Google's error reasons (e.g. "forbidden", "rateLimitExceeded"), since a 403 can mean either.
+ */
 export class GoogleError extends Error {
   constructor(
     message: string,
     readonly status?: number,
+    readonly reasons: string[] = [],
   ) {
     super(message);
   }
@@ -237,12 +241,12 @@ export class FetchGoogleCalendar implements GoogleCalendarApi {
     const code = typeof e === "string" ? e : undefined;
     const message =
       (typeof e === "object" ? e?.message : data.error_description) ?? code ?? res.statusText ?? "request failed";
-    const reasons = typeof e === "object" ? (e?.errors ?? []).map((x) => x.reason) : [];
+    const reasons = typeof e === "object" ? (e?.errors ?? []).map((x) => x.reason).filter((r): r is string => !!r) : [];
     const text = `Google ${res.status}: ${message}`;
-    if (res.status === 401 || code === "invalid_grant") return new GoogleAuthError(text, res.status);
-    if (res.status === 403 && reasons.includes("insufficientPermissions")) return new GoogleAuthError(text, res.status);
-    if (res.status === 410 && kind === "list") return new GoogleGoneError(text, res.status);
-    if (res.status === 404 || res.status === 410) return new GoogleNotFoundError(text, res.status);
-    return new GoogleError(text, res.status);
+    if (res.status === 401 || code === "invalid_grant") return new GoogleAuthError(text, res.status, reasons);
+    if (res.status === 403 && reasons.includes("insufficientPermissions")) return new GoogleAuthError(text, res.status, reasons);
+    if (res.status === 410 && kind === "list") return new GoogleGoneError(text, res.status, reasons);
+    if (res.status === 404 || res.status === 410) return new GoogleNotFoundError(text, res.status, reasons);
+    return new GoogleError(text, res.status, reasons);
   }
 }

@@ -111,7 +111,7 @@ describe("FetchGoogleCalendar", () => {
     const e = await api.insertEvent("t", "c", {}).catch((x: unknown) => x);
     expect(e).toBeInstanceOf(GoogleError);
     expect(e).not.toBeInstanceOf(GoogleAuthError);
-    expect(e).toMatchObject({ status: 403, message: "Google 403: boom" });
+    expect(e).toMatchObject({ status: 403, message: "Google 403: boom", reasons: ["forbidden"] });
   });
 
   it("maps 404 on patchEvent to GoogleNotFoundError", async () => {

@@ -9,6 +9,8 @@ type Link = typeof gcalLinks.$inferSelect;
 
 /** The chosen calendar itself is gone (as opposed to one event in it). */
 class CalendarGoneError extends Error {}
+/** 403 reasons that mean the user may no longer write to the calendar (as opposed to rate limits or quota). */
+const NOT_WRITABLE = new Set(["forbidden", "requiredAccessLevel"]);
 
 const REVOKED = "Google access was revoked. Reconnect to keep syncing.";
 const CALENDAR_GONE = "The chosen calendar is gone or no longer writable. Pick another calendar.";
@@ -140,8 +142,10 @@ export async function reconcile(d: GcalDeps, conn: Connection, token: string, fa
   const body = (c: Concert) => toEventBody(c, d.config.BASE_URL, tz);
   const insert = (b: GEventBody) =>
     d.google.insertEvent(token, calendarId, b).catch((e) => {
-      // Can't add events: the calendar is no longer writable for this user.
-      throw e instanceof GoogleError && e.status === 403 ? new CalendarGoneError(e.message) : e;
+      // Can't add events: the calendar is no longer writable for this user. Other 403s (rate limits, quota)
+      // stay ordinary errors, so they are retried instead of pausing the sync.
+      const denied = e instanceof GoogleError && e.status === 403 && e.reasons.some((r) => NOT_WRITABLE.has(r));
+      throw denied ? new CalendarGoneError(e.message) : e;
     });
 
   for (const c of scope) {

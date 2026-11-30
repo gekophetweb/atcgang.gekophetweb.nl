@@ -330,15 +330,29 @@ describe("google calendar per-item failures", () => {
     expect(fake.events("cal1")).toHaveLength(2);
   });
 
-  it("a 403 on insert marks the calendar unavailable", async () => {
+  it("a 403 forbidden on insert marks the calendar unavailable", async () => {
     const anna = await connectedUser("anna@example.com");
     await create(anna);
-    fake.failNext("insertEvent", new GoogleError("Google 403: Forbidden", 403));
+    fake.failNext("insertEvent", new GoogleError("Google 403: Forbidden", 403, ["forbidden"]));
     await expect(sync(anna)).resolves.toBeUndefined();
     expect(await conn(anna)).toMatchObject({
       status: "calendar_unavailable",
       lastError: "The chosen calendar is gone or no longer writable. Pick another calendar.",
     });
+  });
+
+  it("a 403 rate limit on insert is retried, not treated as an unavailable calendar", async () => {
+    const anna = await connectedUser("anna@example.com");
+    await create(anna);
+    fake.failNext("insertEvent", new GoogleError("Google 403: Rate Limit Exceeded", 403, ["rateLimitExceeded"]));
+    await expect(sync(anna)).rejects.toThrow("Google 403: Rate Limit Exceeded");
+    expect(await conn(anna)).toMatchObject({
+      status: "active",
+      lastError: "Some concerts could not be synced: 1 failed. Google 403: Rate Limit Exceeded",
+    });
+    await sync(anna);
+    expect(await conn(anna)).toMatchObject({ status: "active", lastError: null });
+    expect(fake.events("cal1")).toHaveLength(1);
   });
 });
 
