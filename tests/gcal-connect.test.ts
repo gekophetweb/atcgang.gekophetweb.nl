@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { gcalConnections, gcalLinks } from "../src/server/db/schema.js";
 import { decrypt } from "../src/server/settings.js";
+import { GoogleAuthError } from "../src/server/gcal/google.js";
 import { FakeGoogleCalendar } from "./fakes/google-calendar.js";
 import { resetDb, testServices, user } from "./helpers.js";
 
@@ -161,5 +162,30 @@ describe("google calendar connection", () => {
     expect(body.connection).toMatchObject({ status: "active", calendarId: "work" });
     const [row] = await s.db.select().from(gcalConnections).where(eq(gcalConnections.userId, anna.id));
     expect(decrypt(s.config.BETTER_AUTH_SECRET, row!.refreshToken)).toBe("r-second");
+  });
+
+  it("calendars without a connection asks to reconnect, not a server error", async () => {
+    const anna = await user(s, "anna@example.com");
+    const res = await anna.api.get("/api/gcal/calendars");
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "Reconnect Google Calendar" });
+    expect((await anna.api.put("/api/gcal/calendar", { calendarId: "primary" })).status).toBe(409);
+  });
+
+  it("a revoked grant on refresh is 409", async () => {
+    const anna = await user(s, "anna@example.com");
+    await connect(anna);
+    await s.db.update(gcalConnections).set({ accessTokenExpiresAt: new Date(Date.now() - 1000) }).where(eq(gcalConnections.userId, anna.id));
+    fake.failNext("refresh", new GoogleAuthError("invalid_grant"));
+    const res = await anna.api.get("/api/gcal/calendars");
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "Reconnect Google Calendar" });
+  });
+
+  it("choosing an unknown calendar is 400", async () => {
+    const anna = await user(s, "anna@example.com");
+    await connect(anna);
+    expect((await anna.api.put("/api/gcal/calendar", { calendarId: "nope" })).status).toBe(400);
+    expect((await status(anna)).connection.status).toBe("pending");
   });
 });

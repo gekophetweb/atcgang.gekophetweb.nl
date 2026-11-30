@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
 import { deleteCookie, getSignedCookie, setSignedCookie } from "hono/cookie";
 import { z } from "zod";
 import type { AppDeps } from "../app.js";
@@ -9,6 +10,16 @@ import { GoogleAuthError } from "../gcal/google.js";
 
 const COOKIE = "gcal_state";
 const COOKIE_PATH = "/api/gcal";
+
+/** Not connected, revoked or expired grant: the user has to reconnect (not a server fault). */
+async function orReconnect<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (e) {
+    if (e instanceof GoogleAuthError) throw new HTTPException(409, { message: "Reconnect Google Calendar" });
+    throw e;
+  }
+}
 
 export function gcalRoutes(deps: AppDeps) {
   const { gcal, config } = deps;
@@ -47,13 +58,13 @@ export function gcalRoutes(deps: AppDeps) {
     return c.redirect("/settings?gcal=connected", 302);
   });
 
-  r.get("/gcal/calendars", async (c) => c.json(await writableCalendars(d, currentUser(c).id)));
+  r.get("/gcal/calendars", async (c) => c.json(await orReconnect(() => writableCalendars(d, currentUser(c).id))));
 
   r.put("/gcal/calendar", async (c) => {
     const { calendarId } = z.object({ calendarId: z.string().min(1) }).parse(await c.req.json());
     const me = currentUser(c).id;
-    if (!(await writableCalendars(d, me)).some((cal) => cal.id === calendarId)) return c.json({ error: "Calendar is not writable" }, 400);
-    await chooseCalendar(d, me, calendarId);
+    if (!(await orReconnect(() => writableCalendars(d, me))).some((cal) => cal.id === calendarId)) return c.json({ error: "Calendar is not writable" }, 400);
+    await orReconnect(() => chooseCalendar(d, me, calendarId));
     await gcal.touchUsers([me]);
     return c.json(await statusView(d, me));
   });

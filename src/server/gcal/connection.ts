@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { HTTPException } from "hono/http-exception";
 import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
 import { gcalConnections, gcalLinks } from "../db/schema.js";
@@ -111,7 +112,7 @@ export async function writableCalendars(d: GcalDeps, userId: string): Promise<{ 
 
 export async function chooseCalendar(d: GcalDeps, userId: string, calendarId: string): Promise<void> {
   const cal = (await d.google.listCalendars(await accessToken(d, userId))).find((c) => c.id === calendarId);
-  if (!cal) throw new GoogleAuthError("Calendar not found");
+  if (!cal) throw new HTTPException(400, { message: "Calendar not found" });
   await d.db
     .update(gcalConnections)
     .set({ calendarId: cal.id, calendarName: cal.summary, timeZone: cal.timeZone, syncToken: null, status: "active", lastError: null })
