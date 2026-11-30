@@ -21,12 +21,14 @@ import { concertStats } from "../domain/stats.js";
 import { signPhotoUrl } from "../lib/signed-url.js";
 import type { Storage } from "../lib/storage.js";
 import type { AppNotifier } from "../domain/notifications.js";
+import type { Gcal } from "../gcal/service.js";
 
 export interface McpDeps {
   db: Db;
   config: Config;
   storage: Storage;
   notify: AppNotifier;
+  gcal: Gcal;
 }
 
 export interface McpUser {
@@ -170,7 +172,12 @@ export function buildMcpServer(deps: McpDeps, user: McpUser) {
         rating: z.number().int().min(1).max(5).optional(),
       }),
     },
-    (a) => run(async () => brief({ ...(await createConcert(db, user, concertInput.parse(a))), myRole: "owner", photoCount: 0, members: [], people: [] })),
+    (a) =>
+      run(async () => {
+        const created = await createConcert(db, user, concertInput.parse(a));
+        await deps.gcal.touchConcert(created.id);
+        return brief({ ...created, myRole: "owner", photoCount: 0, members: [], people: [] });
+      }),
   );
 
   server.registerTool(
@@ -194,7 +201,12 @@ export function buildMcpServer(deps: McpDeps, user: McpUser) {
         rating: z.number().int().min(1).max(5).nullable().optional(),
       }),
     },
-    ({ id, ...patch }) => run(async () => updateConcert(db, user.id, id, concertPatch.parse(patch))),
+    ({ id, ...patch }) =>
+      run(async () => {
+        const updated = await updateConcert(db, user.id, id, concertPatch.parse(patch));
+        await deps.gcal.touchConcert(id);
+        return updated;
+      }),
   );
 
   server.registerTool(
@@ -208,7 +220,9 @@ export function buildMcpServer(deps: McpDeps, user: McpUser) {
     (a) =>
       run(async () => {
         if (!a.confirm) throw new HTTPException(400, { message: "Not deleted: ask the user to confirm, then call again with confirm: true." });
+        const members = await deps.gcal.connectedMembers(a.id);
         await deleteConcert(db, user.id, a.id);
+        await deps.gcal.touchUsers(members);
         await deps.storage.deletePrefix(`photos/${a.id}/`);
         return { deleted: a.id };
       }),
