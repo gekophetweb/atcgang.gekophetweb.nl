@@ -154,6 +154,8 @@ export async function chooseCalendar(d: GcalDeps, userId: string, calendarId: st
 async function leaveCalendar(d: GcalDeps, row: Connection, token: string, destinationId: string): Promise<void> {
   const links = await d.db.select().from(gcalLinks).where(eq(gcalLinks.userId, row.userId));
   const reachable = row.status !== "calendar_unavailable";
+  // Sync only runs for active connections: pausing it keeps pull from seeing moved events as deleted.
+  await d.db.update(gcalConnections).set({ status: "pending" }).where(eq(gcalConnections.userId, row.userId));
   for (const link of links) {
     if (reachable && !link.removedByUser) {
       try {
@@ -161,12 +163,21 @@ async function leaveCalendar(d: GcalDeps, row: Connection, token: string, destin
         await d.db.update(gcalLinks).set({ etag: ev.etag }).where(eq(gcalLinks.id, link.id));
         continue;
       } catch (e) {
-        if (!(e instanceof GoogleNotFoundError)) throw e;
+        if (e instanceof GoogleAuthError) throw e;
+        if (!(e instanceof GoogleNotFoundError)) {
+          await d.db.update(gcalConnections).set({ lastError: MOVE_FAILED }).where(eq(gcalConnections.userId, row.userId));
+          throw new CalendarMoveError(MOVE_FAILED);
+        }
       }
     }
     await d.db.delete(gcalLinks).where(eq(gcalLinks.id, link.id));
   }
 }
+
+const MOVE_FAILED = "Moving events to the new calendar failed. Pick the calendar again to finish.";
+
+/** Moving events to the new calendar stopped halfway; the connection stays paused on the old calendar. */
+export class CalendarMoveError extends Error {}
 
 /** Forgets the connection and its links. Events already in the user's calendar stay untouched. */
 export async function disconnect(d: GcalDeps, userId: string): Promise<void> {

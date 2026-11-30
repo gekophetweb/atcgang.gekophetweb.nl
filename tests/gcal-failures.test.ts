@@ -105,6 +105,44 @@ describe("google calendar change calendar", () => {
     expect(all[0]!.concertId).toBe(c.id);
   });
 
+  it("a move that fails halfway pauses sync and finishes when picked again", async () => {
+    const anna = await connectedUser("anna@example.com");
+    await create(anna, { artist: "Muse" });
+    await create(anna, { artist: "Coldplay" });
+    await sync(anna);
+    fake.calls.length = 0;
+    // First move succeeds, second fails: queue the failure behind one successful call.
+    const original = fake.moveEvent.bind(fake);
+    let n = 0;
+    fake.moveEvent = async (...a) => {
+      if (++n === 2) throw new Error("boom");
+      return original(...a);
+    };
+    let res;
+    try {
+      res = await anna.api.put("/api/gcal/calendar", { calendarId: "cal2" });
+    } finally {
+      fake.moveEvent = original;
+    }
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "Moving events to the new calendar failed. Pick the calendar again to finish." });
+    expect(await conn(anna)).toMatchObject({ status: "pending", calendarId: "cal1" });
+
+    await sync(anna);
+    expect((await s.db.select().from(concerts)).map((c) => c.status)).toEqual(["planned", "planned"]);
+    expect((await links()).some((l) => l.removedByUser)).toBe(false);
+
+    expect((await anna.api.put("/api/gcal/calendar", { calendarId: "cal2" })).status).toBe(200);
+    await sync(anna);
+    await sync(anna);
+    expect(fake.events("cal2")).toHaveLength(2);
+    expect(fake.events("cal1")).toHaveLength(0);
+    const all = await s.db.select().from(concerts);
+    expect(all).toHaveLength(2);
+    expect(all.every((c) => c.status === "planned")).toBe(true);
+    expect(await links()).toHaveLength(2);
+  });
+
   it("drops the old links and re-pushes when the old calendar is gone", async () => {
     const anna = await connectedUser("anna@example.com");
     await create(anna);

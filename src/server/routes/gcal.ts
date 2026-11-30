@@ -5,7 +5,7 @@ import { deleteCookie, getSignedCookie, setSignedCookie } from "hono/cookie";
 import { z } from "zod";
 import type { AppDeps } from "../app.js";
 import { currentUser, type Env } from "../context.js";
-import { chooseCalendar, completeOAuth, disconnect, oauthClient, statusView, writableCalendars } from "../gcal/connection.js";
+import { CalendarMoveError, chooseCalendar, completeOAuth, disconnect, oauthClient, statusView, writableCalendars } from "../gcal/connection.js";
 import { GoogleAuthError } from "../gcal/google.js";
 
 const COOKIE = "gcal_state";
@@ -64,7 +64,12 @@ export function gcalRoutes(deps: AppDeps) {
     const { calendarId } = z.object({ calendarId: z.string().min(1) }).parse(await c.req.json());
     const me = currentUser(c).id;
     if (!(await orReconnect(() => writableCalendars(d, me))).some((cal) => cal.id === calendarId)) return c.json({ error: "Calendar is not writable" }, 400);
-    await orReconnect(() => chooseCalendar(d, me, calendarId));
+    try {
+      await orReconnect(() => chooseCalendar(d, me, calendarId));
+    } catch (e) {
+      if (e instanceof CalendarMoveError) return c.json({ error: e.message }, 502);
+      throw e;
+    }
     await gcal.touchUsers([me]);
     return c.json(await statusView(d, me));
   });
