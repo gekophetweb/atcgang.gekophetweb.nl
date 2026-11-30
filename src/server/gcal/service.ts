@@ -1,6 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { concertMembers, gcalConnections } from "../db/schema.js";
 import type { GcalDeps } from "./connection.js";
+import { syncUser } from "./sync.js";
 
 const DEBOUNCE_MS = 5000;
 
@@ -38,5 +39,12 @@ export function createGcal(d: GcalDeps): Gcal {
       await gcal.touchUsers(await gcal.connectedMembers(concertId));
     },
   };
+
+  d.jobs.register("gcal-sync", (data) => syncUser(d, String(data.userId)));
+  d.jobs.register("gcal-sync-all", async () => {
+    const rows = await d.db.select({ userId: gcalConnections.userId }).from(gcalConnections).where(eq(gcalConnections.status, "active"));
+    await gcal.touchUsers(rows.map((r) => r.userId));
+  });
+  d.jobs.schedule("gcal-sync-all", "*/15 * * * *");
   return gcal;
 }

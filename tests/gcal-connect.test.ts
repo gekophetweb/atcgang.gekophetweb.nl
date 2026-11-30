@@ -4,6 +4,7 @@ import { gcalConnections, gcalLinks } from "../src/server/db/schema.js";
 import { decrypt } from "../src/server/settings.js";
 import { GoogleAuthError } from "../src/server/gcal/google.js";
 import { FakeGoogleCalendar } from "./fakes/google-calendar.js";
+import { connect as connectGcal, gcalCallback, startConnect } from "./gcal-helpers.js";
 import { resetDb, testServices, user } from "./helpers.js";
 
 const fake = new FakeGoogleCalendar();
@@ -20,28 +21,8 @@ beforeEach(async () => {
 
 type U = Awaited<ReturnType<typeof user>>;
 
-function cookieValue(res: Response, name: string) {
-  const line = res.headers.getSetCookie().find((c) => c.startsWith(name + "="));
-  return line?.split(";")[0]?.slice(name.length + 1);
-}
-
-/** Starts the OAuth flow; returns the cookie header and the state to pass back to the callback. */
-async function startConnect(u: U) {
-  const res = await u.api.get("/api/gcal/connect");
-  expect(res.status).toBe(302);
-  const state = new URL(res.headers.get("location")!).searchParams.get("state")!;
-  const cookie = `${u.cookie}; gcal_state=${cookieValue(res, "gcal_state")}`;
-  return { cookie, state };
-}
-
-async function callback(query: string, cookie: string) {
-  return s.app.request(`/api/gcal/callback?${query}`, { headers: { cookie } });
-}
-
-async function connect(u: U, code = "abc") {
-  const { cookie, state } = await startConnect(u);
-  return callback(`code=${code}&state=${state}`, cookie);
-}
+const callback = (query: string, cookie: string) => gcalCallback(s, query, cookie);
+const connect = (u: U, code = "abc") => connectGcal(s, u, code);
 
 const status = async (u: U) => (await u.api.get("/api/gcal")).json();
 
