@@ -63,7 +63,7 @@ export interface GoogleCalendarApi {
 
 /** 401 after refresh, invalid_grant, insufficient scope (403 with reason insufficientPermissions). */
 export class GoogleAuthError extends Error {}
-/** 410 on listEvents with a syncToken: the token expired, do a full resync. */
+/** 410 on listEvents (with a sync token or a page of one): the token expired, do a full resync. */
 export class GoogleGoneError extends Error {}
 /** 404, or 410 on event endpoints. */
 export class GoogleNotFoundError extends Error {}
@@ -78,7 +78,7 @@ interface GoogleErrorBody {
   error_description?: string;
 }
 
-type Kind = "plain" | "list-sync";
+type Kind = "plain" | "list";
 
 const calPath = (calendarId: string) => `${API}/calendars/${encodeURIComponent(calendarId)}`;
 const eventPath = (calendarId: string, eventId: string) =>
@@ -156,7 +156,7 @@ export class FetchGoogleCalendar implements GoogleCalendarApi {
       "GET",
       u,
       undefined,
-      p.syncToken ? "list-sync" : "plain",
+      "list",
     );
     return { items: data.items ?? [], nextPageToken: data.nextPageToken, nextSyncToken: data.nextSyncToken };
   }
@@ -232,7 +232,7 @@ export class FetchGoogleCalendar implements GoogleCalendarApi {
     const text = `Google ${res.status}: ${message}`;
     if (res.status === 401 || code === "invalid_grant") return new GoogleAuthError(text);
     if (res.status === 403 && reasons.includes("insufficientPermissions")) return new GoogleAuthError(text);
-    if (res.status === 410 && kind === "list-sync") return new GoogleGoneError(text);
+    if (res.status === 410 && kind === "list") return new GoogleGoneError(text);
     if (res.status === 404 || res.status === 410) return new GoogleNotFoundError(text);
     return new Error(text);
   }

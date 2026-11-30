@@ -90,6 +90,11 @@ describe("FetchGoogleCalendar", () => {
     await expect(api.listEvents("t", "c", { syncToken: "old" })).rejects.toBeInstanceOf(GoogleGoneError);
   });
 
+  it("maps 410 on a listEvents page without a syncToken to GoogleGoneError", async () => {
+    const { api } = stub(err(410));
+    await expect(api.listEvents("t", "c", { pageToken: "p2" })).rejects.toBeInstanceOf(GoogleGoneError);
+  });
+
   it("maps 401 to GoogleAuthError", async () => {
     const { api } = stub(err(401));
     await expect(api.listCalendars("t")).rejects.toBeInstanceOf(GoogleAuthError);
