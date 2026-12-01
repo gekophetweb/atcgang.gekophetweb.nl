@@ -26,17 +26,32 @@ export function Button({ variant = "secondary", className, ...p }: ButtonHTMLAtt
   );
 }
 
-const field =
-  "w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-accent focus:outline-none";
+const fieldBase =
+  "rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-accent focus:outline-none";
+
+/** Field classes; full width unless the caller sets its own width (w-auto, max-w-xs, flex-1, ...). */
+function field(className?: string) {
+  const ownWidth = /(^|\s)(w-|min-w-|flex-1|grow|basis-)/.test(className ?? "");
+  return cx(fieldBase, !ownWidth && "w-full", className);
+}
+
+const chevron =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='%23a1a1aa'%3E%3Cpath fill-rule='evenodd' d='M5.23 7.21a.75.75 0 011.06.02L10 11.06l3.71-3.83a.75.75 0 111.08 1.04l-4.25 4.39a.75.75 0 01-1.08 0L5.21 8.27a.75.75 0 01.02-1.06z' clip-rule='evenodd'/%3E%3C/svg%3E\")";
 
 export function Input({ className, ...p }: InputHTMLAttributes<HTMLInputElement>) {
-  return <input {...p} className={cx(field, className)} />;
+  return <input {...p} className={field(className)} />;
 }
 export function Textarea({ className, ...p }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return <textarea {...p} className={cx(field, className)} />;
+  return <textarea {...p} className={field(className)} />;
 }
-export function Select({ className, ...p }: SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select {...p} className={cx(field, className)} />;
+export function Select({ className, style, ...p }: SelectHTMLAttributes<HTMLSelectElement>) {
+  return (
+    <select
+      {...p}
+      style={{ backgroundImage: chevron, ...style }}
+      className={cx(field(className), "cursor-pointer appearance-none bg-[length:1.25rem] bg-[right_0.6rem_center] bg-no-repeat pr-9")}
+    />
+  );
 }
 
 export function Label({ children, text }: { children: ReactNode; text: string }) {

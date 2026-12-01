@@ -122,7 +122,7 @@ export function ConcertsPage() {
             </button>
           ))}
         </div>
-        <Input className="max-w-xs" type="search" placeholder="Search artist, venue, city" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search" />
+        <Input className="min-w-48 flex-1 sm:max-w-xs" type="search" placeholder="Search artist, venue, city" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search" />
         <Select className="w-auto" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
           <option value="">Any status</option>
           {Object.entries(STATUS_LABELS).map(([v, l]) => (
