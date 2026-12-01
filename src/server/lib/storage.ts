@@ -20,6 +20,8 @@ export interface Storage {
   deletePrefix(prefix: string): Promise<void>;
   /** Disk usage of the volume, for the admin page. */
   disk(): Promise<{ total: number; free: number } | null>;
+  /** Bytes taken by every stored file (originals and thumbnails), for the admin page. */
+  usedBytes(): Promise<number>;
 }
 
 export class TooLargeError extends Error {
@@ -99,6 +101,18 @@ export class VolumeStorage implements Storage {
     const base = path.basename(prefix);
     const names = await readdir(dir).catch(() => [] as string[]);
     await Promise.all(names.filter((n) => n.startsWith(base)).map((n) => rm(path.join(dir, n), { force: true, recursive: true })));
+  }
+
+  async usedBytes() {
+    const entries = await readdir(this.root, { recursive: true, withFileTypes: true }).catch(() => []);
+    let total = 0;
+    const files = entries.filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name));
+    // Stat in batches so a large photo library doesn't open thousands of handles at once.
+    for (let i = 0; i < files.length; i += 256) {
+      const sizes = await Promise.all(files.slice(i, i + 256).map((f) => stat(f).then((s) => s.size, () => 0)));
+      total += sizes.reduce((a, b) => a + b, 0);
+    }
+    return total;
   }
 
   async disk() {

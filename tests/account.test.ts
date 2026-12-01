@@ -38,6 +38,9 @@ describe("admin", () => {
     const o = await (await admin.api.get("/api/admin/overview")).json();
     expect(o.users.map((u: { email: string }) => u.email).sort()).toEqual(["admin@example.com", "bob@example.com"]);
     expect(o.totals.users).toBe(2);
+    expect(o.storage.database).toBeGreaterThan(0);
+    expect(o.storage.photoFiles).toBeGreaterThanOrEqual(0);
+    expect(o.largestConcerts).toEqual([]);
 
     expect((await admin.api.patch(`/api/admin/users/${bob.id}`, { disabled: true })).status).toBe(204);
     expect((await bob.api.get("/api/me")).status).toBe(401);
