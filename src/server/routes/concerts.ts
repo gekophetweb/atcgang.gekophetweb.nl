@@ -22,7 +22,7 @@ import {
   updateConcert,
 } from "../domain/concerts.js";
 import { toIcs } from "../lib/ics.js";
-import { concertStats, validTimeZone } from "../domain/stats.js";
+import { concertStats, validTimeZone, validYear } from "../domain/stats.js";
 import { inviteMail } from "../mail-templates.js";
 import { concerts } from "../db/schema.js";
 import { requireConcertRole } from "../access.js";
@@ -90,7 +90,9 @@ export function concertRoutes(deps: AppDeps) {
     });
   });
 
-  r.get("/stats", async (c) => c.json(await concertStats(db, currentUser(c).id, new Date(), validTimeZone(c.req.query("tz")))));
+  r.get("/stats", async (c) =>
+    c.json(await concertStats(db, currentUser(c).id, new Date(), validTimeZone(c.req.query("tz")), validYear(c.req.query("year")))),
+  );
 
   // Members
   r.patch("/concerts/:id/members/:userId", async (c) => {

@@ -17,7 +17,7 @@ import {
 import { listLabels, listPeople } from "../domain/people.js";
 import { listPhotos } from "../domain/photos.js";
 import { bulkTag } from "../domain/tagging.js";
-import { concertStats } from "../domain/stats.js";
+import { concertStats, validTimeZone } from "../domain/stats.js";
 import { signPhotoUrl } from "../lib/signed-url.js";
 import type { Storage } from "../lib/storage.js";
 import type { AppNotifier } from "../domain/notifications.js";
@@ -314,11 +314,12 @@ export function buildMcpServer(deps: McpDeps, user: McpUser) {
     "concert_stats",
     {
       title: "Concert stats",
-      description: "Look-back numbers: concerts per year, most-seen artists, venues, who the user went with most, and 'on this day'.",
-      inputSchema: z.object({ timeZone: z.string().optional() }),
+      description:
+        "Look-back numbers over past concerts: totals, concerts per year/month/weekday, ratings, top artists, venues, cities, countries and companions, statuses, first/latest concert, longest gap, busiest month and 'on this day'. Pass `year` to narrow to one calendar year.",
+      inputSchema: z.object({ timeZone: z.string().optional(), year: z.number().int().min(1900).max(2999).optional() }),
       annotations: { readOnlyHint: true },
     },
-    (a) => run(async () => concertStats(db, user.id, new Date(), a.timeZone ?? "Europe/Amsterdam")),
+    (a) => run(async () => concertStats(db, user.id, new Date(), validTimeZone(a.timeZone ?? "Europe/Amsterdam"), a.year)),
   );
 
   server.registerResource(
