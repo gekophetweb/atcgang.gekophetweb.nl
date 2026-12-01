@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { api } from "../lib/api";
 import { useMe } from "../layout";
-import { STATUS_LABELS, type ConcertDetail, type Person } from "../types";
+import { STATUS_COLORS, STATUS_LABELS, type ConcertDetail, type Person } from "../types";
 import { ConcertForm, Modal } from "../components/concert-form";
 import { Picker } from "../components/picker";
 import { ConcertPhotos } from "../components/photo-grid";
@@ -203,7 +203,8 @@ export function ConcertPage() {
         <Card className="space-y-2 text-sm md:col-span-2">
           <div className="flex flex-wrap gap-4">
             <span>
-              <span className="text-zinc-500">Status</span> {STATUS_LABELS[c.status]}
+              <span className="text-zinc-500">Status</span>{" "}
+              <span style={{ color: STATUS_COLORS[c.status] }}>{STATUS_LABELS[c.status]}</span>
             </span>
             {c.rating && (
               <span aria-label={`${c.rating} of 5 stars`}>
