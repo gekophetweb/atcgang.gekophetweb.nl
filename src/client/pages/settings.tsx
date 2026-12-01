@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { authClient, PROVIDER_LABELS } from "../lib/auth";
 import { api, ApiError } from "../lib/api";
 import { useMe } from "../layout";
@@ -219,7 +219,12 @@ function GoogleCalendar() {
 
   return (
     <Card className="space-y-3">
-      <h2 className="font-semibold">Google Calendar</h2>
+      <div className="flex items-baseline justify-between gap-2">
+        <h2 className="font-semibold">Google Calendar</h2>
+        <Link to="/settings/help" hash="google-calendar" className="text-sm text-accent hover:underline">
+          How syncing works
+        </Link>
+      </div>
       {flash && <p className="text-sm text-zinc-300">{flash}</p>}
       {!conn ? (
         <>
@@ -412,7 +417,15 @@ function DangerZone() {
 export function SettingsPage() {
   return (
     <div className="space-y-4">
-      <PageTitle>Settings</PageTitle>
+      <PageTitle
+        actions={
+          <Link to="/settings/help" className="rounded-lg bg-zinc-800 px-3 py-2 text-sm hover:bg-zinc-700">
+            How it works
+          </Link>
+        }
+      >
+        Settings
+      </PageTitle>
       <Profile />
       <SignInMethods />
       <GoogleCalendar />

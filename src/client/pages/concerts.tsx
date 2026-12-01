@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { api, qs } from "../lib/api";
-import { STATUS_LABELS, type Concert, type Person } from "../types";
+import { STATUS_COLORS, STATUS_LABELS, type Concert, type Person } from "../types";
 import { NewConcertButton } from "../components/concert-form";
 import { useRedirectToPreferredView, ViewToggle } from "../components/view-toggle";
 import { Avatar, cx, Empty, Input, PageTitle, Select, Spinner } from "../ui";
@@ -50,7 +50,14 @@ export function ConcertRow({ c }: { c: Concert }) {
         <div className="truncate text-sm text-zinc-400">
           {[c.venue, c.city].filter(Boolean).join(", ")} ·{" "}
           {d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
-          {c.status !== "planned" && <span className="ml-2 rounded bg-zinc-800 px-1.5 py-0.5 text-xs">{STATUS_LABELS[c.status]}</span>}
+          {c.status !== "planned" && (
+            <span
+              className="ml-2 rounded px-1.5 py-0.5 text-xs"
+              style={{ color: STATUS_COLORS[c.status], backgroundColor: `${STATUS_COLORS[c.status]}26` }}
+            >
+              {STATUS_LABELS[c.status]}
+            </span>
+          )}
         </div>
       </div>
       <div className="hidden -space-x-2 sm:flex">

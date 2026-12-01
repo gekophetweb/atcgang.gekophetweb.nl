@@ -9,6 +9,14 @@ export const STATUS_LABELS: Record<Status, string> = {
   skipped: "Skipped",
 };
 
+export const STATUS_COLORS: Record<Status, string> = {
+  planned: "#f97316",
+  attending: "#22c55e",
+  attended: "#6366f1",
+  cancelled: "#ef4444",
+  skipped: "#71717a",
+};
+
 export interface Member {
   id: string;
   name: string;

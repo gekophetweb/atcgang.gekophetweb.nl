@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { api } from "../lib/api";
 import { useMe } from "../layout";
 import { formatBytes } from "./settings";
@@ -9,6 +10,76 @@ interface Overview {
   users: { id: string; email: string; name: string; role: "user" | "admin"; disabled: boolean; createdAt: string; bytes: number; photos: number; concerts: number }[];
   totals: { users: number; photoBytes: number; signupsLast7Days: number };
   disk: { total: number; free: number; usedPercent: number | null; alert: boolean } | null;
+  storage: { photoFiles: number; database: number; other: number | null };
+  largestConcerts: { id: string; artist: string; venue: string; startsAt: string; owner: string; photos: number; bytes: number }[];
+}
+
+function StorageCard({ data }: { data: Overview }) {
+  const { disk, storage } = data;
+  const segments = [
+    { label: "Photos & thumbnails", bytes: storage.photoFiles, color: "bg-accent" },
+    { label: "Database", bytes: storage.database, color: "bg-sky-500" },
+    ...(storage.other !== null ? [{ label: "Other (system, logs, backups…)", bytes: storage.other, color: "bg-zinc-500" }] : []),
+  ];
+  return (
+    <Card className="space-y-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="font-semibold">Storage</h2>
+        {disk ? (
+          <p className="text-sm text-zinc-400">
+            <span className="font-medium text-zinc-100">{formatBytes(disk.total - disk.free)}</span> used of {formatBytes(disk.total)} ·{" "}
+            <span className={cx("font-medium", disk.alert ? "text-red-300" : "text-green-400")}>{formatBytes(disk.free)} available</span>
+          </p>
+        ) : (
+          <p className="text-sm text-zinc-400">Disk size unknown</p>
+        )}
+      </div>
+      {disk && (
+        <div className="flex h-3 overflow-hidden rounded-full bg-zinc-800" role="img" aria-label={`${disk.usedPercent}% of the disk used`}>
+          {segments.map((s) => (
+            <div key={s.label} className={s.color} style={{ width: `${(s.bytes / disk.total) * 100}%` }} title={`${s.label}: ${formatBytes(s.bytes)}`} />
+          ))}
+        </div>
+      )}
+      <ul className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+        {segments.map((s) => (
+          <li key={s.label} className="flex items-center gap-2">
+            <span className={cx("h-2.5 w-2.5 rounded-full", s.color)} />
+            <span className="text-zinc-400">{s.label}</span>
+            <span className="tabular-nums">{formatBytes(s.bytes)}</span>
+          </li>
+        ))}
+        {disk && (
+          <li className="flex items-center gap-2">
+            <span className="h-2.5 w-2.5 rounded-full bg-zinc-800 ring-1 ring-zinc-600" />
+            <span className="text-zinc-400">Free</span>
+            <span className="tabular-nums">{formatBytes(disk.free)}</span>
+          </li>
+        )}
+      </ul>
+      {data.largestConcerts.length > 0 && (
+        <div>
+          <h3 className="mb-2 text-sm font-medium text-zinc-300">Concerts with the most photo storage</h3>
+          <ul className="divide-y divide-zinc-800 text-sm">
+            {data.largestConcerts.map((c) => (
+              <li key={c.id} className="flex items-center justify-between gap-3 py-2">
+                <Link to="/concerts/$id" params={{ id: c.id }} className="min-w-0 hover:underline">
+                  <span className="font-medium">{c.artist}</span>
+                  <span className="text-zinc-500">
+                    {" "}
+                    · {[c.venue, new Date(c.startsAt).toLocaleDateString()].filter(Boolean).join(" · ")} · {c.owner}
+                  </span>
+                </Link>
+                <span className="shrink-0 tabular-nums text-zinc-400">
+                  {c.photos} photos · <span className="text-zinc-100">{formatBytes(c.bytes)}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Card>
+  );
 }
 
 type Flags<T extends string> = { [K in `${T}Set`]?: boolean };
@@ -69,6 +140,7 @@ function Users() {
           <p className="text-sm text-zinc-400">{data.disk ? `Disk used · ${formatBytes(data.disk.free)} free` : "Disk unknown"}</p>
         </Card>
       </div>
+      <StorageCard data={data} />
       <Card className="overflow-x-auto p-0">
         <table className="w-full text-left text-sm">
           <thead className="text-xs uppercase text-zinc-500">

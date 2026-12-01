@@ -184,14 +184,39 @@ export async function adminOverview(db: Db, storage: Storage, alertPercent: numb
     })
     .from(users)
     .orderBy(sql`${users.createdAt} desc`);
-  const disk = await storage.disk();
+  const [disk, fileBytes, [dbSize], largestConcerts] = await Promise.all([
+    storage.disk(),
+    storage.usedBytes(),
+    db.execute<{ bytes: string }>(sql`select pg_database_size(current_database())::bigint as bytes`),
+    db.execute<{ id: string; artist: string; venue: string; starts_at: string; owner: string; photos: number; bytes: string }>(sql`
+      select c.id, c.artist, c.venue, c.starts_at, u.name as owner,
+             count(p.id)::int as photos, coalesce(sum(p.bytes), 0)::bigint as bytes
+      from concerts c join photos p on p.concert_id = c.id join users u on u.id = c.owner_id
+      group by c.id, u.name order by bytes desc limit 10`),
+  ]);
   const totalBytes = list.reduce((n, u) => n + Number(u.bytes), 0);
   const usedPercent = disk ? Math.round(((disk.total - disk.free) / disk.total) * 100) : null;
+  const databaseBytes = Number(dbSize?.bytes ?? 0);
   const signupsLast7Days = list.filter((u) => Date.now() - u.createdAt.getTime() < 7 * 86400_000).length;
   return {
     users: list.map((u) => ({ ...u, bytes: Number(u.bytes) })),
     totals: { users: list.length, photoBytes: totalBytes, signupsLast7Days },
     disk: disk ? { ...disk, usedPercent, alert: usedPercent !== null && usedPercent >= alertPercent } : null,
+    /** What takes the space: photo files on disk (incl. thumbnails), the database, and the rest of the disk's used space. */
+    storage: {
+      photoFiles: fileBytes,
+      database: databaseBytes,
+      other: disk ? Math.max(0, disk.total - disk.free - fileBytes - databaseBytes) : null,
+    },
+    largestConcerts: largestConcerts.map((c) => ({
+      id: c.id,
+      artist: c.artist,
+      venue: c.venue,
+      startsAt: new Date(c.starts_at).toISOString(),
+      owner: c.owner,
+      photos: c.photos,
+      bytes: Number(c.bytes),
+    })),
   };
 }
 

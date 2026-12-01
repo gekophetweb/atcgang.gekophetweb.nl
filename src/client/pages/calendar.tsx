@@ -11,18 +11,10 @@ import "@fullcalendar/react/skeleton.css";
 import "@fullcalendar/react/themes/classic/theme.css";
 import "@fullcalendar/react/themes/classic/palette.css";
 import { api, qs } from "../lib/api";
-import type { Concert } from "../types";
+import { STATUS_COLORS, type Concert } from "../types";
 import { ConcertForm, Modal, NewConcertButton } from "../components/concert-form";
 import { ErrorText, PageTitle } from "../ui";
 import { ViewToggle } from "../components/view-toggle";
-
-const COLORS: Record<Concert["status"], string> = {
-  planned: "#f97316",
-  attending: "#22c55e",
-  attended: "#6366f1",
-  cancelled: "#71717a",
-  skipped: "#71717a",
-};
 
 export function CalendarPage() {
   const navigate = useNavigate();
@@ -68,7 +60,7 @@ export function CalendarPage() {
             title: c.artist + (c.venue ? ` · ${c.venue}` : ""),
             start: c.startsAt,
             end: c.endsAt ?? undefined,
-            color: COLORS[c.status],
+            color: STATUS_COLORS[c.status],
             editable: c.myRole !== "viewer",
           }))}
           datesSet={(info) => {
