@@ -32,6 +32,7 @@ const nav = [
   { to: "/", label: "Concerts" },
   { to: "/calendar", label: "Calendar" },
   { to: "/memories", label: "Memories" },
+  { to: "/stats", label: "Stats" },
   { to: "/photos", label: "Photos" },
   { to: "/photos/me", label: "Photos of me" },
   { to: "/people", label: "People & labels" },

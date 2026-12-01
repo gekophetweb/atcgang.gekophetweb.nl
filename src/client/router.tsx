@@ -7,6 +7,7 @@ import { ConcertsPage } from "./pages/concerts";
 import { CalendarPage } from "./pages/calendar";
 import { ConcertPage } from "./pages/concert";
 import { MemoriesPage } from "./pages/memories";
+import { StatsPage } from "./pages/stats";
 import { PhotosPage } from "./pages/photos";
 import { PeoplePage } from "./pages/people";
 import { SettingsPage } from "./pages/settings";
@@ -58,8 +59,9 @@ const r9 = createRoute({ getParentRoute: () => app, path: "/admin", component: A
 const r10 = createRoute({ getParentRoute: () => app, path: "/invite/$token", component: InvitePage });
 const r11 = createRoute({ getParentRoute: () => app, path: "/consent", component: ConsentPage });
 const r12 = createRoute({ getParentRoute: () => app, path: "/settings/help", component: SettingsHelpPage });
+const r13 = createRoute({ getParentRoute: () => app, path: "/stats", component: StatsPage });
 
-const routeTree = root.addChildren([login, privacy, terms, app.addChildren([r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12])]);
+const routeTree = root.addChildren([login, privacy, terms, app.addChildren([r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13])]);
 
 export const router = createRouter({ routeTree, defaultPreload: "intent" });
 
