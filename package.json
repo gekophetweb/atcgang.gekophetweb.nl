@@ -1,6 +1,6 @@
 {
   "name": "atcgang",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Concert tracker: atcgang.gekophetweb.nl",
   "scripts": {
     "dev": "docker compose --env-file .env -f deploy/docker-compose.yml -f docker-compose.dev.yml up",
