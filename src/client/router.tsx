@@ -10,6 +10,7 @@ import { MemoriesPage } from "./pages/memories";
 import { PhotosPage } from "./pages/photos";
 import { PeoplePage } from "./pages/people";
 import { SettingsPage } from "./pages/settings";
+import { SettingsHelpPage } from "./pages/settings-help";
 import { NotificationsPage } from "./pages/notifications";
 import { AdminPage } from "./pages/admin";
 import { InvitePage } from "./pages/invite";
@@ -56,8 +57,9 @@ const r8 = createRoute({ getParentRoute: () => app, path: "/notifications", comp
 const r9 = createRoute({ getParentRoute: () => app, path: "/admin", component: AdminPage });
 const r10 = createRoute({ getParentRoute: () => app, path: "/invite/$token", component: InvitePage });
 const r11 = createRoute({ getParentRoute: () => app, path: "/consent", component: ConsentPage });
+const r12 = createRoute({ getParentRoute: () => app, path: "/settings/help", component: SettingsHelpPage });
 
-const routeTree = root.addChildren([login, privacy, terms, app.addChildren([r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11])]);
+const routeTree = root.addChildren([login, privacy, terms, app.addChildren([r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12])]);
 
 export const router = createRouter({ routeTree, defaultPreload: "intent" });
 
