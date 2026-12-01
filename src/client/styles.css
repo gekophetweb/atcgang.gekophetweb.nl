@@ -7,17 +7,37 @@
 html { color-scheme: dark; }
 body { font-family: ui-sans-serif, system-ui, sans-serif; }
 
-/* FullCalendar dark tweaks */
+/* FullCalendar v7 classic theme: dark palette matching the app's zinc/orange look.
+   (v7 reads --fc-classic-* variables; the v6 --fc-* names have no effect.) */
 .atc-calendar {
-  --fc-border-color: #27272a;
-  --fc-page-bg-color: transparent;
-  --fc-neutral-bg-color: #18181b;
-  --fc-list-event-hover-bg-color: #27272a;
-  --fc-today-bg-color: rgb(249 115 22 / 0.08);
-  --fc-button-bg-color: #27272a;
-  --fc-button-border-color: #3f3f46;
-  --fc-button-hover-bg-color: #3f3f46;
-  --fc-button-active-bg-color: #f97316;
-  --fc-button-text-color: #f4f4f5;
+  /* buttons */
+  --fc-classic-button: #27272a;
+  --fc-classic-button-border: #3f3f46;
+  --fc-classic-button-strong: #f97316;
+  --fc-classic-button-strong-border: #ea580c;
+  --fc-classic-button-outline: rgb(249 115 22 / 0.5);
+  --fc-classic-button-foreground: #f4f4f5;
+
+  /* primary / content */
+  --fc-classic-primary: #f97316;
+  --fc-classic-primary-foreground: #fff;
+  --fc-classic-highlight: rgb(249 115 22 / 0.15);
+  --fc-classic-today: rgb(249 115 22 / 0.08);
+  --fc-classic-now: #f97316;
+
+  /* neutral backgrounds */
+  --fc-classic-background: transparent;
+  --fc-classic-faint: rgb(255 255 255 / 0.03);
+  --fc-classic-muted: rgb(255 255 255 / 0.06);
+  --fc-classic-strong: rgb(255 255 255 / 0.12);
+
+  /* neutral foregrounds */
+  --fc-classic-foreground: #f4f4f5;
+  --fc-classic-faint-foreground: #52525b;
+  --fc-classic-muted-foreground: #a1a1aa;
+
+  /* neutral borders */
+  --fc-classic-border: #27272a;
+  --fc-classic-strong-border: #3f3f46;
 }
 .atc-calendar a { color: inherit; }
