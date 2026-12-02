@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import type { concerts } from "../db/schema.js";
 import type { GEvent, GEventBody } from "./google.js";
+import { formatLocation, knownCountry } from "../../shared/countries.js";
 
 type Concert = typeof concerts.$inferSelect;
 
 export type MappedFields = Pick<
   Concert,
-  "artist" | "title" | "venue" | "city" | "country" | "startsAt" | "endsAt" | "notes"
+  "artist" | "title" | "venue" | "address" | "postalCode" | "city" | "country" | "startsAt" | "endsAt" | "notes"
 >;
 
 const DEFAULT_LENGTH_MS = 3 * 60 * 60 * 1000;
@@ -20,8 +21,8 @@ function summaryOf(c: Pick<Concert, "artist" | "title">): string {
   return c.title ? `${c.artist}${SEPARATOR}${c.title}` : c.artist;
 }
 
-function locationOf(c: Pick<Concert, "venue" | "city" | "country">): string {
-  return [c.venue, c.city, c.country].filter(Boolean).join(", ");
+function locationOf(c: Pick<Concert, "venue" | "address" | "postalCode" | "city" | "country">): string {
+  return formatLocation(c);
 }
 
 export function toEventBody(c: Concert, baseUrl: string, timeZone: string): GEventBody {
@@ -67,6 +68,8 @@ export function fromEvent(e: GEvent, timeZone: string, current?: MappedFields): 
     artist: artist || UNTITLED,
     title,
     venue: place.venue,
+    address: place.address,
+    postalCode: place.postalCode,
     city: place.city,
     country: place.country,
     startsAt,
@@ -85,22 +88,49 @@ export function mappedHash(c: MappedFields): string {
     c.startsAt.toISOString(),
     c.endsAt ? c.endsAt.toISOString() : null,
     c.notes,
+    // Appended only when set, so concerts without an address keep the hash they had before these fields existed.
+    ...(c.address || c.postalCode ? [c.address, c.postalCode] : []),
   ]);
   return createHash("sha256").update(canonical).digest("hex");
 }
 
-const POSTCODE = /^\d{4,5}(\s?[A-Z]{2})?\s+/;
+/** "1101 AX Amsterdam", "1630 København V", "75001 Paris", "00-950 Warszawa", "SW1A 1AA London". */
+const POSTCODE_CITY = /^(\d{4}\s?[A-Z]{2}(?=\s)|\d{3,5}|\d{2}-\d{3}|[A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2})\s+(.+)$/;
 
-export function parseLocation(loc: string): { venue: string; city: string; country: string } {
+export type Place = { venue: string; address: string; postalCode: string; city: string; country: string };
+
+/**
+ * Splits a calendar location like "Venue, Street 1, 1234 AB City, Country". The part that starts with a
+ * postal code is the city; parts between the venue and it are the address. A known country name at the end
+ * is the country. Without a postal code it falls back to "Venue[, …], City[, Country]".
+ */
+export function parseLocation(loc: string): Place {
   const parts = loc
     .split(",")
     .map((p) => p.trim())
     .filter(Boolean);
-  const strip = (s: string) => s.replace(POSTCODE, "");
-  if (parts.length === 0) return { venue: "", city: "", country: "" };
-  if (parts.length === 1) return { venue: parts[0]!, city: "", country: "" };
-  if (parts.length === 2) return { venue: parts[0]!, city: strip(parts[1]!), country: "" };
-  return { venue: parts[0]!, city: strip(parts[parts.length - 2]!), country: parts[parts.length - 1]! };
+  const place: Place = { venue: parts[0] ?? "", address: "", postalCode: "", city: "", country: "" };
+  const rest = parts.slice(1);
+  if (!rest.length) return place;
+
+  const country = knownCountry(rest[rest.length - 1]!);
+  if (country && rest.length > 1) {
+    place.country = country;
+    rest.pop();
+  }
+  const i = rest.findIndex((p) => POSTCODE_CITY.test(p));
+  if (i >= 0) {
+    const [, postal, city] = POSTCODE_CITY.exec(rest[i]!)!;
+    place.postalCode = postal!;
+    place.city = city!;
+    place.address = rest.slice(0, i).join(", ");
+    if (!place.country && i < rest.length - 1) place.country = rest.slice(i + 1).join(", ");
+    return place;
+  }
+  if (!place.country && rest.length > 1) place.country = rest.pop()!;
+  place.city = rest.pop()!;
+  place.address = rest.join(", ");
+  return place;
 }
 
 function zonedParts(d: Date, timeZone: string) {

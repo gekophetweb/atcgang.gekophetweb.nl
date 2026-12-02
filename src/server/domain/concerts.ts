@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, asc, count, desc, eq, gte, ilike, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, ilike, inArray, isNull, lt, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import type { Db } from "../db/client.js";
 import { concertInvites, concertMembers, concertPeople, concerts, people, photos, users } from "../db/schema.js";
 import { assertUuid, requireConcertRole, type Role } from "../access.js";
+import { COUNTRIES, knownCountry } from "../../shared/countries.js";
 
 const STATUSES = ["planned", "attending", "attended", "cancelled", "skipped"] as const;
 const optText = z.string().trim().max(2000).nullish();
@@ -20,8 +21,15 @@ const concertFields = z.object({
   artist: z.string().trim().min(1).max(200),
   title: optText,
   venue: z.string().trim().max(200),
+  address: z.string().trim().max(200),
+  postalCode: z.string().trim().max(20),
   city: z.string().trim().max(120),
-  country: z.string().trim().max(120),
+  // Free text so older values and calendar imports still fit; known names get the list's spelling.
+  country: z
+    .string()
+    .trim()
+    .max(120)
+    .transform((v) => knownCountry(v) ?? v),
   startsAt: z.coerce.date(),
   endsAt: z.coerce.date().nullish(),
   status: z.enum(STATUSES),
@@ -33,6 +41,8 @@ const concertFields = z.object({
 const f = concertFields.shape;
 export const concertInput = concertFields.extend({
   venue: f.venue.default(""),
+  address: f.address.default(""),
+  postalCode: f.postalCode.default(""),
   city: f.city.default(""),
   country: f.country.default(""),
   status: f.status.default("planned"),
@@ -51,6 +61,10 @@ export const concertFilters = z.object({
   year: z.coerce.number().int().min(1900).max(2200).optional(),
   when: z.enum(["upcoming", "past"]).optional(),
   artist: z.string().trim().max(200).optional(),
+  country: z.string().trim().max(120).optional(),
+  city: z.string().trim().max(120).optional(),
+  /** "incomplete": venue, address, postal code, city or country missing, or a country that isn't in the list. */
+  place: z.enum(["incomplete"]).optional(),
   limit: z.coerce.number().int().min(1).max(1000).default(500),
 });
 export type ConcertFilters = z.infer<typeof concertFilters>;
@@ -71,13 +85,16 @@ export async function listConcerts(db: Db, userId: string, f: Partial<ConcertFil
   if (f.artist) where.push(ilike(concerts.artist, `%${likeEscape(f.artist)}%`));
   if (f.q) {
     const q = `%${likeEscape(f.q)}%`;
-    where.push(or(ilike(concerts.artist, q), ilike(concerts.venue, q), ilike(concerts.city, q), ilike(concerts.title, q))!);
+    where.push(or(ilike(concerts.artist, q), ilike(concerts.venue, q), ilike(concerts.city, q), ilike(concerts.address, q), ilike(concerts.title, q))!);
   }
   if (f.person) {
     where.push(
       sql`exists (select 1 from ${concertPeople} where ${concertPeople.concertId} = ${concerts.id} and ${concertPeople.personId} = ${f.person})`,
     );
   }
+  if (f.country) where.push(sql`lower(${concerts.country}) = lower(${f.country})`);
+  if (f.city) where.push(sql`lower(${concerts.city}) = lower(${f.city})`);
+  if (f.place === "incomplete") where.push(incompletePlace);
 
   const rows = await db
     .select({
@@ -100,6 +117,40 @@ export async function listConcerts(db: Db, userId: string, f: Partial<ConcertFil
     members: members.get(r.concert.id) ?? [],
     people: myPeople.get(r.concert.id) ?? [],
   }));
+}
+
+/** A concert whose location needs fixing by hand. */
+const incompletePlace = or(
+  eq(concerts.venue, ""),
+  eq(concerts.address, ""),
+  eq(concerts.postalCode, ""),
+  eq(concerts.city, ""),
+  notInArray(concerts.country, [...COUNTRIES]),
+)!;
+
+/** Countries and cities of the user's concerts with counts, for the filters, plus how many have an incomplete location. */
+export async function concertPlaces(db: Db, userId: string) {
+  const mine = db
+    .select({ country: concerts.country, city: concerts.city, incomplete: sql<boolean>`${incompletePlace}`.as("incomplete") })
+    .from(concerts)
+    .innerJoin(concertMembers, and(eq(concertMembers.concertId, concerts.id), eq(concertMembers.userId, userId)))
+    .as("mine");
+  const [countries, cities, [inc]] = await Promise.all([
+    db
+      .select({ name: sql<string>`min(${mine.country})`, count: count() })
+      .from(mine)
+      .where(sql`${mine.country} <> ''`)
+      .groupBy(sql`lower(${mine.country})`)
+      .orderBy(sql`min(${mine.country})`),
+    db
+      .select({ name: sql<string>`min(${mine.city})`, country: sql<string>`min(${mine.country})`, count: count() })
+      .from(mine)
+      .where(sql`${mine.city} <> ''`)
+      .groupBy(sql`lower(${mine.city})`)
+      .orderBy(sql`min(${mine.city})`),
+    db.select({ count: count() }).from(mine).where(sql`${mine.incomplete}`),
+  ]);
+  return { countries, cities, incomplete: inc?.count ?? 0 };
 }
 
 async function membersOf(db: Db, concertIds: string[]) {

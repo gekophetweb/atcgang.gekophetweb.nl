@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import { useMe } from "../layout";
 import { STATUS_COLORS, STATUS_LABELS, type ConcertDetail, type Person } from "../types";
 import { ConcertForm, Modal } from "../components/concert-form";
+import { formatLocation } from "../../shared/countries";
 import { Picker } from "../components/picker";
 import { ConcertPhotos } from "../components/photo-grid";
 import { Avatar, Button, Card, ErrorText, Input, Select, Spinner } from "../ui";
@@ -184,7 +185,7 @@ export function ConcertPage() {
           </p>
           <h1 className="text-3xl font-bold">{c.artist}</h1>
           {c.title && <p className="text-lg text-zinc-300">{c.title}</p>}
-          <p className="text-zinc-400">{[c.venue, c.city, c.country].filter(Boolean).join(", ")}</p>
+          <p className="text-zinc-400">{formatLocation(c)}</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <a className="rounded-lg bg-zinc-800 px-3 py-2 text-sm hover:bg-zinc-700" href={`/api/concerts/${c.id}/ics`} download>

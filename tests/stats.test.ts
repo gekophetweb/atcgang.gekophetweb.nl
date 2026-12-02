@@ -56,8 +56,8 @@ describe("look back stats", () => {
     expect(st.totals).toMatchObject({ concerts: 3, artists: 2, venues: 3, cities: 2, countries: 2, people: 2, upcoming: 1 });
     expect(st.ratings).toEqual({ average: 4, rated: 2, distribution: [0, 0, 1, 0, 1] });
     expect(st.topRated.map((r) => [r.id, r.rating])).toEqual([[a.id, 5], [b.id, 3]]);
-    expect(st.topCities[0]).toEqual({ name: "Amsterdam", country: "NL", count: 2 });
-    expect(st.topCountries).toEqual([{ name: "NL", count: 2 }, { name: "UK", count: 1 }]);
+    expect(st.topCities[0]).toEqual({ name: "Amsterdam", country: "Netherlands", count: 2 });
+    expect(st.topCountries).toEqual([{ name: "Netherlands", count: 2 }, { name: "United Kingdom", count: 1 }]);
     expect(st.perMonth).toHaveLength(12);
     expect(st.perMonth[5]).toBe(2); // June
     expect(st.perMonth[6]).toBe(1); // July

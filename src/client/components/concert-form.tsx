@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { COUNTRIES, DEFAULT_COUNTRY } from "../../shared/countries";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { api } from "../lib/api";
@@ -49,6 +50,7 @@ interface Props {
 
 export function ConcertForm({ concert, defaultStart, onDone }: Props) {
   const qc = useQueryClient();
+  const countryListId = useId();
   const start = defaultStart ?? (() => {
     const d = new Date();
     d.setHours(20, 0, 0, 0);
@@ -58,8 +60,10 @@ export function ConcertForm({ concert, defaultStart, onDone }: Props) {
     artist: concert?.artist ?? "",
     title: concert?.title ?? "",
     venue: concert?.venue ?? "",
+    address: concert?.address ?? "",
+    postalCode: concert?.postalCode ?? "",
     city: concert?.city ?? "",
-    country: concert?.country ?? "",
+    country: concert ? concert.country : DEFAULT_COUNTRY,
     startsAt: toLocalInput(concert?.startsAt ?? start),
     endsAt: toLocalInput(concert?.endsAt),
     status: (concert?.status ?? (start < new Date() ? "attended" : "planned")) as Status,
@@ -109,20 +113,40 @@ export function ConcertForm({ concert, defaultStart, onDone }: Props) {
           <Input value={f.title} onChange={set("title")} />
         </Label>
       </div>
-      <Label text="Venue">
-        <Input value={f.venue} onChange={set("venue")} />
-      </Label>
-      <Label text="City">
-        <Input value={f.city} onChange={set("city")} />
-      </Label>
       <Label text="Starts">
         <Input type="datetime-local" required value={f.startsAt} onChange={set("startsAt")} />
       </Label>
       <Label text="Ends (optional)">
         <Input type="datetime-local" value={f.endsAt} onChange={set("endsAt")} />
       </Label>
+      <div className="sm:col-span-2">
+        <Label text="Venue name">
+          <Input value={f.venue} onChange={set("venue")} placeholder="e.g. Ziggo Dome" />
+        </Label>
+      </div>
+      <Label text="Address">
+        <Input value={f.address} onChange={set("address")} placeholder="Street and number" autoComplete="off" />
+      </Label>
+      <Label text="Postal code">
+        <Input value={f.postalCode} onChange={set("postalCode")} autoComplete="off" />
+      </Label>
+      <Label text="City">
+        <Input value={f.city} onChange={set("city")} />
+      </Label>
       <Label text="Country">
-        <Input value={f.country} onChange={set("country")} />
+        <Input
+          list={countryListId}
+          value={f.country}
+          onChange={set("country")}
+          onFocus={(e) => e.target.select()}
+          placeholder="Start typing…"
+          autoComplete="off"
+        />
+        <datalist id={countryListId}>
+          {COUNTRIES.map((c) => (
+            <option key={c} value={c} />
+          ))}
+        </datalist>
       </Label>
       <Label text="Status">
         <Select value={f.status} onChange={set("status")}>
@@ -132,9 +156,6 @@ export function ConcertForm({ concert, defaultStart, onDone }: Props) {
             </option>
           ))}
         </Select>
-      </Label>
-      <Label text="Tickets">
-        <Input value={f.ticketInfo} onChange={set("ticketInfo")} placeholder="e.g. Row 12, seat 4" />
       </Label>
       <Label text="Rating">
         <Select value={f.rating} onChange={set("rating")}>
@@ -146,6 +167,11 @@ export function ConcertForm({ concert, defaultStart, onDone }: Props) {
           ))}
         </Select>
       </Label>
+      <div className="sm:col-span-2">
+        <Label text="Tickets">
+          <Input value={f.ticketInfo} onChange={set("ticketInfo")} placeholder="e.g. Row 12, seat 4" />
+        </Label>
+      </div>
       <div className="sm:col-span-2">
         <Label text="Setlist link">
           <Input type="url" value={f.setlistUrl} onChange={set("setlistUrl")} placeholder="https://www.setlist.fm/…" />
