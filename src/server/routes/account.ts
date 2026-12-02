@@ -5,6 +5,7 @@ import type { AppDeps } from "../app.js";
 import { currentUser, requireAdmin, type Env } from "../context.js";
 import { adminOverview, exportData, lockAccount, mergeConcert, setUserDisabled, setUserRole } from "../domain/account.js";
 import { deleteCookie } from "hono/cookie";
+import { appInfo } from "../lib/version.js";
 
 export function accountRoutes(deps: AppDeps) {
   const { db, storage, jobs, config } = deps;
@@ -40,7 +41,7 @@ export function accountRoutes(deps: AppDeps) {
     return c.body(null, 202);
   });
 
-  r.get("/admin/overview", requireAdmin, async (c) => c.json(await adminOverview(db, storage, config.DISK_ALERT_PERCENT)));
+  r.get("/admin/overview", requireAdmin, async (c) => c.json({ ...(await adminOverview(db, storage, config.DISK_ALERT_PERCENT)), app: appInfo }));
   r.patch("/admin/users/:id", requireAdmin, async (c) => {
     const body = z.object({ disabled: z.boolean().optional(), role: z.enum(["user", "admin"]).optional() }).parse(await c.req.json());
     if (body.disabled !== undefined) await setUserDisabled(db, currentUser(c).id, c.req.param("id"), body.disabled);

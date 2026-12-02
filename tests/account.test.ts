@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import { appSettings, concerts, users } from "../src/server/db/schema.js";
@@ -41,6 +41,8 @@ describe("admin", () => {
     expect(o.storage.database).toBeGreaterThan(0);
     expect(o.storage.photoFiles).toBeGreaterThanOrEqual(0);
     expect(o.largestConcerts).toEqual([]);
+    const { version } = JSON.parse(readFileSync("package.json", "utf8")) as { version: string };
+    expect(o.app).toMatchObject({ version, tag: `v${version}` });
 
     expect((await admin.api.patch(`/api/admin/users/${bob.id}`, { disabled: true })).status).toBe(204);
     expect((await bob.api.get("/api/me")).status).toBe(401);

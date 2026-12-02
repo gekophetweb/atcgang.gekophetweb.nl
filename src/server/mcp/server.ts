@@ -19,6 +19,7 @@ import { listPhotos } from "../domain/photos.js";
 import { bulkTag } from "../domain/tagging.js";
 import { concertStats, validTimeZone } from "../domain/stats.js";
 import { signPhotoUrl } from "../lib/signed-url.js";
+import { appInfo } from "../lib/version.js";
 import type { Storage } from "../lib/storage.js";
 import type { AppNotifier } from "../domain/notifications.js";
 import type { Gcal } from "../gcal/service.js";
@@ -87,7 +88,7 @@ async function labelIdByName(db: Db, userId: string, name: string) {
 export function buildMcpServer(deps: McpDeps, user: McpUser) {
   const { db, config } = deps;
   const server = new McpServer(
-    { name: "atcgang", title: "ATC Gang concerts", version: "1.0.0" },
+    { name: "atcgang", title: "ATC Gang concerts", version: appInfo.version },
     {
       instructions:
         "Concerts and concert photos of the signed-in ATC Gang user. Dates are ISO 8601. " +

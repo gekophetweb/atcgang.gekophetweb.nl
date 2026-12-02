@@ -17,7 +17,9 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store pnpm install --frozen-lockfile --prod
 
 FROM node:22-slim AS runtime
-ENV NODE_ENV=production PORT=3000 PHOTO_DIR=/data/photos CLIENT_DIR=/app/dist/client
+# The commit this image was built from, shown on the admin page. CI passes it in.
+ARG GIT_SHA=""
+ENV NODE_ENV=production PORT=3000 PHOTO_DIR=/data/photos CLIENT_DIR=/app/dist/client GIT_SHA=$GIT_SHA
 WORKDIR /app
 RUN apt-get update \
   && apt-get install -y --no-install-recommends curl \
