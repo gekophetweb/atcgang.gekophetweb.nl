@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api, qs } from "../lib/api";
 import type { LabelT, Person, Photo } from "../types";
 import { Lightbox, useTagMutation } from "./lightbox";
@@ -7,13 +7,49 @@ import { Uploader } from "./uploader";
 import { Picker } from "./picker";
 import { Button, Card, Chip, cx, Empty, ErrorText, Spinner } from "../ui";
 
+/** Photos per request. Divisible by every grid column count (3–6) so full pages fill whole rows. */
+const PAGE_SIZE = 120;
+
+/** Photos matching `params`, fetched a page at a time. `loadMore` fetches the next page. */
 export function usePhotos(params: Record<string, string | undefined>) {
-  return useQuery({
+  const q = useInfiniteQuery({
     queryKey: ["photos", params],
-    queryFn: () => api.get<Photo[]>(`/photos${qs(params)}`),
+    queryFn: ({ pageParam }) => api.get<Photo[]>(`/photos${qs({ ...params, limit: String(PAGE_SIZE), offset: String(pageParam) })}`),
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => (last.length < PAGE_SIZE ? undefined : pages.length * PAGE_SIZE),
     // Poll while thumbnails are still being made.
-    refetchInterval: (q) => (q.state.data?.some((p) => !p.thumbsReady) ? 3000 : false),
+    refetchInterval: (q) => (q.state.data?.pages.some((pg) => pg.some((p) => !p.thumbsReady)) ? 3000 : false),
   });
+  const photos = useMemo(() => q.data?.pages.flat(), [q.data]);
+  return {
+    photos,
+    isLoading: q.isLoading,
+    error: q.error,
+    hasMore: q.hasNextPage,
+    loadingMore: q.isFetchingNextPage,
+    loadMore: () => !q.isFetchingNextPage && q.fetchNextPage(),
+  };
+}
+
+/** Loads the next page when it scrolls into view; the button is the fallback. */
+export function LoadMore({ hasMore, loading, onLoad }: { hasMore: boolean; loading: boolean; onLoad: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const load = useRef(onLoad);
+  load.current = onLoad;
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !hasMore || loading) return;
+    // Re-created after every load, so it fires again when the sentinel is still on screen.
+    const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && load.current(), { rootMargin: "600px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasMore, loading]);
+  if (!hasMore) return null;
+  return (
+    <div ref={ref} className="flex justify-center py-4">
+      {loading ? <Spinner /> : <Button variant="ghost" onClick={onLoad}>Load more photos</Button>}
+    </div>
+  );
 }
 
 type Tag = { id: string; name: string; color?: string };
@@ -178,12 +214,25 @@ export function PhotoGrid({ photos, selectable = true }: { photos: Photo[]; sele
 }
 
 export function ConcertPhotos({ concertId, canUpload }: { concertId: string; canUpload: boolean }) {
-  const { data, isLoading, error } = usePhotos({ concert: concertId });
+  const { photos, isLoading, error, hasMore, loadingMore, loadMore } = usePhotos({ concert: concertId });
   return (
     <section className="space-y-3">
-      <h2 className="text-lg font-semibold">Photos {data?.length ? <span className="text-zinc-500">({data.length})</span> : null}</h2>
+      <h2 className="text-lg font-semibold">
+        Photos {photos?.length ? <span className="text-zinc-500">({photos.length}{hasMore ? "+" : ""})</span> : null}
+      </h2>
       {canUpload && <Uploader concertId={concertId} />}
-      {isLoading ? <Spinner /> : error ? <ErrorText error={error} /> : data?.length ? <PhotoGrid photos={data} /> : !canUpload && <Empty>No photos yet.</Empty>}
+      {isLoading ? (
+        <Spinner />
+      ) : error ? (
+        <ErrorText error={error} />
+      ) : photos?.length ? (
+        <>
+          <PhotoGrid photos={photos} />
+          <LoadMore hasMore={hasMore} loading={loadingMore} onLoad={loadMore} />
+        </>
+      ) : (
+        !canUpload && <Empty>No photos yet.</Empty>
+      )}
     </section>
   );
 }

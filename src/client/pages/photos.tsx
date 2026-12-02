@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import type { LabelT, Person } from "../types";
-import { PhotoGrid, usePhotos } from "../components/photo-grid";
+import { LoadMore, PhotoGrid, usePhotos } from "../components/photo-grid";
 import { Empty, ErrorText, Input, PageTitle, Select, Spinner } from "../ui";
 
 export function PhotosPage({ me = false }: { me?: boolean }) {
@@ -12,7 +12,7 @@ export function PhotosPage({ me = false }: { me?: boolean }) {
   const [year, setYear] = useState("");
   const { data: labels = [] } = useQuery({ queryKey: ["labels"], queryFn: () => api.get<LabelT[]>("/labels") });
   const { data: people = [] } = useQuery({ queryKey: ["people"], queryFn: () => api.get<Person[]>("/people") });
-  const { data, isLoading, error } = usePhotos({
+  const { photos, isLoading, error, hasMore, loadingMore, loadMore } = usePhotos({
     me: me ? "1" : undefined,
     label: label || undefined,
     person: person || undefined,
@@ -58,8 +58,11 @@ export function PhotosPage({ me = false }: { me?: boolean }) {
         <Spinner />
       ) : error ? (
         <ErrorText error={error} />
-      ) : data?.length ? (
-        <PhotoGrid photos={data} />
+      ) : photos?.length ? (
+        <>
+          <PhotoGrid photos={photos} />
+          <LoadMore hasMore={hasMore} loading={loadingMore} onLoad={loadMore} />
+        </>
       ) : (
         <Empty>{me ? "Nobody has tagged you yet." : "No photos match."}</Empty>
       )}
