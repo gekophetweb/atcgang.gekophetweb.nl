@@ -5,11 +5,20 @@ import type { LabelT, Person } from "../types";
 import { LoadMore, PhotoGrid, usePhotos } from "../components/photo-grid";
 import { Empty, ErrorText, Input, PageTitle, Select, Spinner } from "../ui";
 
+const SORTS = [
+  ["concert-desc", "Newest concert first"],
+  ["concert-asc", "Oldest concert first"],
+  ["uploaded-desc", "Recently uploaded first"],
+  ["uploaded-asc", "First uploaded first"],
+] as const;
+type SortKey = (typeof SORTS)[number][0];
+
 export function PhotosPage({ me = false }: { me?: boolean }) {
   const [label, setLabel] = useState("");
   const [person, setPerson] = useState("");
   const [artist, setArtist] = useState("");
   const [year, setYear] = useState("");
+  const [sort, setSort] = useState<SortKey>("concert-desc");
   const { data: labels = [] } = useQuery({ queryKey: ["labels"], queryFn: () => api.get<LabelT[]>("/labels") });
   const { data: people = [] } = useQuery({ queryKey: ["people"], queryFn: () => api.get<Person[]>("/people") });
   const { photos, isLoading, error, hasMore, loadingMore, loadMore } = usePhotos({
@@ -18,6 +27,7 @@ export function PhotosPage({ me = false }: { me?: boolean }) {
     person: person || undefined,
     artist: artist || undefined,
     year: year || undefined,
+    sort,
   });
   const thisYear = new Date().getFullYear();
 
@@ -43,6 +53,13 @@ export function PhotosPage({ me = false }: { me?: boolean }) {
             ))}
           </Select>
         )}
+        <Select className="w-auto" value={sort} onChange={(e) => setSort(e.target.value as SortKey)} aria-label="Sort">
+          {SORTS.map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </Select>
         {!me && !!people.length && (
           <Select className="w-auto" value={person} onChange={(e) => setPerson(e.target.value)} aria-label="Person">
             <option value="">Anyone</option>

@@ -130,6 +130,27 @@ describe("upload and thumbnails", () => {
   });
 });
 
+describe("sorting", () => {
+  it("sorts by concert date or upload time, both directions", async () => {
+    const anna = await user(s, "anna@example.com");
+    const create = async (startsAt: string) => (await (await anna.api.post("/api/concerts", { artist: "Foo Fighters", startsAt })).json()) as { id: string };
+    const recent = await create("2025-06-01T19:00:00Z");
+    const old = await create("2020-06-01T19:00:00Z");
+    const up = async (concertId: string) => ((await (await upload(s, anna, concertId, await jpeg())).json()) as { id: string }).id;
+    // Upload order differs from concert order: recent, old, recent.
+    const a = await up(recent.id);
+    const b = await up(old.id);
+    const c = await up(recent.id);
+    const order = async (sort: string) => ((await (await anna.api.get(`/api/photos?sort=${sort}`)).json()) as { id: string }[]).map((p) => p.id);
+
+    expect(await order("concert-desc")).toEqual([c, a, b]);
+    expect(await order("concert-asc")).toEqual([b, a, c]);
+    expect(await order("uploaded-desc")).toEqual([c, b, a]);
+    expect(await order("uploaded-asc")).toEqual([a, b, c]);
+    expect((await anna.api.get("/api/photos?sort=bogus")).status).toBe(400);
+  });
+});
+
 describe("delete", () => {
   it("uploader or owner deletes a photo and its files", async () => {
     const anna = await user(s, "anna@example.com");
