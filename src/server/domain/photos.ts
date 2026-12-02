@@ -166,10 +166,28 @@ export const photoFilters = z.object({
   year: z.coerce.number().int().optional(),
   from: z.coerce.date().optional(),
   to: z.coerce.date().optional(),
+  /** concert-*: by concert date; uploaded-*: by upload time. Without it: concert view oldest first, else newest first. */
+  sort: z.enum(["concert-desc", "concert-asc", "uploaded-desc", "uploaded-asc"]).optional(),
   limit: z.coerce.number().int().min(1).max(500).default(200),
   offset: z.coerce.number().int().min(0).default(0),
 });
 export type PhotoFilters = z.infer<typeof photoFilters>;
+
+/** ORDER BY for listPhotos. Ties fall back to the photo's own time in the same direction, then id, so paging is stable. */
+function photoOrder(f: Partial<PhotoFilters>, when: SQL) {
+  switch (f.sort) {
+    case "concert-desc":
+      return [desc(concerts.startsAt), desc(when), asc(photos.id)];
+    case "concert-asc":
+      return [asc(concerts.startsAt), asc(when), asc(photos.id)];
+    case "uploaded-desc":
+      return [desc(photos.createdAt), asc(photos.id)];
+    case "uploaded-asc":
+      return [asc(photos.createdAt), asc(photos.id)];
+    default:
+      return [f.concert ? asc(when) : desc(when), asc(photos.id)];
+  }
+}
 
 export async function listPhotos(db: Db, userId: string, f: Partial<PhotoFilters>) {
   const when = sql`coalesce(${photos.takenAt}, ${photos.createdAt})`;
@@ -205,7 +223,7 @@ export async function listPhotos(db: Db, userId: string, f: Partial<PhotoFilters
     .innerJoin(concertMembers, eq(concertMembers.concertId, photos.concertId))
     .innerJoin(concerts, eq(concerts.id, photos.concertId))
     .where(and(...where))
-    .orderBy(f.concert ? asc(when) : desc(when), asc(photos.id))
+    .orderBy(...photoOrder(f, when))
     .limit(f.limit ?? 200)
     .offset(f.offset ?? 0);
   return withTags(db, userId, rows);
