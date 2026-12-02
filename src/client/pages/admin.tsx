@@ -12,6 +12,24 @@ interface Overview {
   disk: { total: number; free: number; usedPercent: number | null; alert: boolean } | null;
   storage: { photoFiles: number; database: number; other: number | null };
   largestConcerts: { id: string; artist: string; venue: string; startsAt: string; owner: string; photos: number; bytes: number }[];
+  app: { version: string; tag: string; commit: string | null; node: string };
+}
+
+function VersionLine({ app }: { app: Overview["app"] }) {
+  return (
+    <p className="text-xs text-zinc-500">
+      Running <span className="font-medium text-zinc-300">{app.tag}</span>
+      {app.commit ? (
+        <>
+          {" "}
+          · commit <code title={app.commit}>{app.commit.slice(0, 7)}</code>
+        </>
+      ) : (
+        " · local build"
+      )}{" "}
+      · Node {app.node.replace(/^v/, "")}
+    </p>
+  );
 }
 
 function StorageCard({ data }: { data: Overview }) {
@@ -190,6 +208,7 @@ function Users() {
         </table>
       </Card>
       <ErrorText error={update.error} />
+      <VersionLine app={data.app} />
     </div>
   );
 }
