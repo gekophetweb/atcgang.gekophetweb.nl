@@ -1,11 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, qs } from "../lib/api";
 import type { LabelT, Person, Photo } from "../types";
 import { Lightbox, useTagMutation } from "./lightbox";
 import { Uploader } from "./uploader";
 import { Picker } from "./picker";
-import { Button, Card, cx, Empty, ErrorText, Spinner } from "../ui";
+import { Button, Card, Chip, cx, Empty, ErrorText, Spinner } from "../ui";
 
 export function usePhotos(params: Record<string, string | undefined>) {
   return useQuery({
@@ -16,31 +16,73 @@ export function usePhotos(params: Record<string, string | undefined>) {
   });
 }
 
-function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
+type Tag = { id: string; name: string; color?: string };
+
+/** Splits the tags on the selected photos into those on every photo and those on only some (with a count). */
+function spread(lists: Tag[][]) {
+  const seen = new Map<string, { tag: Tag; n: number }>();
+  for (const list of lists) for (const t of list) seen.set(t.id, { tag: t, n: (seen.get(t.id)?.n ?? 0) + 1 });
+  const all: Tag[] = [];
+  const some: { tag: Tag; n: number }[] = [];
+  for (const e of seen.values()) {
+    if (e.n === lists.length) all.push(e.tag);
+    else some.push(e);
+  }
+  const byName = (a: Tag, b: Tag) => a.name.localeCompare(b.name);
+  return { all: all.sort(byName), some: some.sort((a, b) => byName(a.tag, b.tag)) };
+}
+
+function Partial({ items, total, onRemove }: { items: { tag: Tag; n: number }[]; total: number; onRemove: (t: Tag) => void }) {
+  if (!items.length) return null;
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-1">
+      <span className="text-xs text-zinc-500">On some:</span>
+      {items.map(({ tag, n }) => (
+        <Chip key={tag.id} color={tag.color} onRemove={() => onRemove(tag)}>
+          {tag.name} <span className="opacity-60">{n}/{total}</span>
+        </Chip>
+      ))}
+    </div>
+  );
+}
+
+function BulkBar({ photos, onDone }: { photos: Photo[]; onDone: () => void }) {
   const { data: labels = [] } = useQuery({ queryKey: ["labels"], queryFn: () => api.get<LabelT[]>("/labels") });
   const { data: people = [] } = useQuery({ queryKey: ["people"], queryFn: () => api.get<Person[]>("/people") });
   const tag = useTagMutation();
+  const ids = photos.map((p) => p.id);
+  const onLabels = spread(photos.map((p) => p.labels));
+  // Only your own people can be added or removed; other people's tags stay as they are.
+  const onPeople = spread(photos.map((p) => p.people.filter((x) => x.mine)));
+  const removeLabel = (l: Tag) => tag.mutate({ photoIds: ids, removeLabels: [l.id] });
+  const removePerson = (p: Tag) => tag.mutate({ photoIds: ids, removePeople: [p.id] });
   return (
     <Card className="sticky top-14 z-20 grid gap-3 md:grid-cols-[auto_1fr_1fr_auto] md:items-start">
       <p className="text-sm font-medium">{ids.length} selected</p>
-      <Picker
-        label="Add label to selected"
-        placeholder="Add label to all…"
-        options={labels}
-        selected={[]}
-        onAdd={(l) => tag.mutate({ photoIds: ids, addLabels: [l.id ? { id: l.id } : { name: l.name }] })}
-        onRemove={() => {}}
-      />
-      <Picker
-        label="Tag person on selected"
-        placeholder="Tag person on all…"
-        options={people}
-        selected={[]}
-        onAdd={(p) => tag.mutate({ photoIds: ids, addPeople: [p.id ? { id: p.id } : { name: p.name }] })}
-        onRemove={() => {}}
-      />
+      <div>
+        <Picker
+          label="Add label to selected"
+          placeholder="Add label to all…"
+          options={labels}
+          selected={onLabels.all}
+          onAdd={(l) => tag.mutate({ photoIds: ids, addLabels: [l.id ? { id: l.id } : { name: l.name }] })}
+          onRemove={removeLabel}
+        />
+        <Partial items={onLabels.some} total={ids.length} onRemove={removeLabel} />
+      </div>
+      <div>
+        <Picker
+          label="Tag person on selected"
+          placeholder="Tag person on all…"
+          options={people}
+          selected={onPeople.all}
+          onAdd={(p) => tag.mutate({ photoIds: ids, addPeople: [p.id ? { id: p.id } : { name: p.name }] })}
+          onRemove={removePerson}
+        />
+        <Partial items={onPeople.some} total={ids.length} onRemove={removePerson} />
+      </div>
       <Button onClick={onDone}>Done</Button>
-      {tag.isSuccess && <p className="text-xs text-green-400 md:col-span-4">Applied to {ids.length} photos.</p>}
+      {tag.isSuccess && <p className="text-xs text-green-400 md:col-span-4">Updated {ids.length} photos.</p>}
       <ErrorText error={tag.error} />
     </Card>
   );
@@ -50,12 +92,21 @@ export function PhotoGrid({ photos, selectable = true }: { photos: Photo[]; sele
   const [open, setOpen] = useState<number | null>(null);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const last = useRef<number | null>(null);
   const editable = photos.filter((p) => p.canEdit);
 
-  function toggle(id: string) {
+  /** Click toggles one photo; shift-click selects every editable photo between the last click and this one. */
+  function toggle(i: number, shift: boolean) {
     const next = new Set(selected);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
+    if (shift && last.current !== null) {
+      const [a, b] = [Math.min(last.current, i), Math.max(last.current, i)];
+      for (const p of photos.slice(a, b + 1)) if (p.canEdit) next.add(p.id);
+    } else {
+      const id = photos[i]!.id;
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+    }
+    last.current = i;
     setSelected(next);
   }
 
@@ -68,20 +119,27 @@ export function PhotoGrid({ photos, selectable = true }: { photos: Photo[]; sele
             onClick={() => {
               setSelecting(!selecting);
               setSelected(new Set());
+              last.current = null;
             }}
           >
-            {selecting ? "Cancel selection" : "Select photos"}
+            {selecting ? "Cancel selection" : "Select photos to tag"}
           </Button>
           {selecting && (
             <Button variant="ghost" onClick={() => setSelected(new Set(editable.map((p) => p.id)))}>
               Select all
             </Button>
           )}
+          {selecting && selected.size > 0 && (
+            <Button variant="ghost" onClick={() => setSelected(new Set())}>
+              Select none
+            </Button>
+          )}
+          {selecting && <span className="self-center text-xs text-zinc-500">Shift-click to select a range</span>}
         </div>
       )}
       {selecting && selected.size > 0 && (
         <BulkBar
-          ids={[...selected]}
+          photos={photos.filter((p) => selected.has(p.id))}
           onDone={() => {
             setSelecting(false);
             setSelected(new Set());
@@ -96,7 +154,7 @@ export function PhotoGrid({ photos, selectable = true }: { photos: Photo[]; sele
                 "block h-full w-full overflow-hidden rounded-md bg-zinc-800 focus-visible:outline-2 focus-visible:outline-accent",
                 selected.has(p.id) && "ring-4 ring-accent",
               )}
-              onClick={() => (selecting ? p.canEdit && toggle(p.id) : setOpen(i))}
+              onClick={(e) => (selecting ? p.canEdit && toggle(i, e.shiftKey) : setOpen(i))}
               aria-label={p.caption ?? `Photo ${i + 1}`}
               aria-pressed={selecting ? selected.has(p.id) : undefined}
             >

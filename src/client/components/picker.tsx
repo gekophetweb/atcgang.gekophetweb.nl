@@ -26,6 +26,7 @@ export function Picker({
   label: string;
 }) {
   const [q, setQ] = useState("");
+  const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const listId = useId();
   const chosen = new Set(selected.map((s) => s.id));
@@ -34,6 +35,9 @@ export function Picker({
     [options, q, selected],
   );
   const exact = options.find((o) => o.name.toLowerCase() === q.trim().toLowerCase());
+  const canCreate = !!q.trim() && !exact;
+  // Open on focus/click so the existing options show before anything is typed.
+  const showList = open && (matches.length > 0 || canCreate);
 
   function pick(i: number) {
     const m = matches[i];
@@ -56,23 +60,34 @@ export function Picker({
         <Input
           aria-label={label}
           role="combobox"
-          aria-expanded={!!q && matches.length > 0}
+          aria-expanded={showList}
           aria-controls={listId}
           value={q}
           placeholder={placeholder}
+          onFocus={() => setOpen(true)}
+          onClick={() => setOpen(true)}
+          onBlur={() => setOpen(false)}
           onChange={(e) => {
             setQ(e.target.value);
             setActive(0);
+            setOpen(true);
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
               pick(active);
-            } else if (e.key === "ArrowDown") setActive(Math.min(active + 1, matches.length - 1));
-            else if (e.key === "ArrowUp") setActive(Math.max(active - 1, 0));
+            } else if (e.key === "Escape" && showList) {
+              // Close the list first instead of the surrounding dialog.
+              e.preventDefault();
+              e.stopPropagation();
+              setOpen(false);
+            } else if (e.key === "ArrowDown") {
+              setOpen(true);
+              setActive(Math.min(active + 1, matches.length - 1));
+            } else if (e.key === "ArrowUp") setActive(Math.max(active - 1, 0));
           }}
         />
-        {q && (
+        {showList && (
           <ul id={listId} role="listbox" className="absolute z-20 mt-1 w-full overflow-hidden rounded-lg border border-zinc-700 bg-zinc-900 shadow-xl">
             {matches.map((m, i) => (
               <li
@@ -88,7 +103,7 @@ export function Picker({
                 {m.name}
               </li>
             ))}
-            {!exact && (
+            {canCreate && (
               <li
                 role="option"
                 aria-selected={matches.length === 0}
