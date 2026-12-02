@@ -3,6 +3,7 @@ import { concertMembers, concerts, gcalConnections, gcalLinks, notifications } f
 import { accessToken, releaseLease, takeLease, touchUsers, type Connection, type GcalDeps } from "./connection.js";
 import { GoogleAuthError, GoogleError, GoogleGoneError, GoogleNotFoundError, type GEvent, type GEventBody } from "./google.js";
 import { eventArtist, fromEvent, mappedHash, sameConcertKey, toEventBody } from "./mapping.js";
+import { fillFromVenue } from "../domain/places.js";
 
 type Concert = typeof concerts.$inferSelect;
 type Link = typeof gcalLinks.$inferSelect;
@@ -310,7 +311,8 @@ async function pullChanged(st: PullState, ev: GEvent, link: Link): Promise<void>
   const appDirty = mappedHash(m.c) !== link.appHash;
   // Newest wins; a tie goes to the app.
   if (appDirty && !(new Date(ev.updated) > m.c.updatedAt)) return setLink(st, link, { appHash: "" });
-  const [c] = await st.d.db.update(concerts).set(fromEvent(ev, st.tz, m.c)).where(eq(concerts.id, m.c.id)).returning();
+  const mapped = await fillFromVenue(st.d.db, m.c.ownerId, fromEvent(ev, st.tz, m.c), m.c.id);
+  const [c] = await st.d.db.update(concerts).set(mapped).where(eq(concerts.id, m.c.id)).returning();
   st.mine.set(c!.id, { ...m, c: c! });
   await setLink(st, link, { etag: ev.etag, appHash: mappedHash(c!) });
   await touchOtherMembers(st, c!.id);
@@ -332,7 +334,7 @@ async function pullNew(st: PullState, ev: GEvent): Promise<void> {
   if (marked && !ours) return;
   if (ours && matchable(ours)) return take(st, ours, ev);
 
-  const mapped = fromEvent(ev, tz);
+  const mapped = await fillFromVenue(d.db, conn.userId, fromEvent(ev, tz));
   const key = sameConcertKey(eventArtist(ev.summary ?? ""), mapped.startsAt, tz);
   const matches = [...st.mine.values()].filter(
     (m) =>

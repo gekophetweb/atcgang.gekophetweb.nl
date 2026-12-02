@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { concerts } from "../src/server/db/schema.js";
 import type { GEvent } from "../src/server/gcal/google.js";
@@ -23,6 +24,8 @@ function concert(over: Partial<Concert> = {}): Concert {
     artist: "Muse",
     title: "Will of the People",
     venue: "Ziggo Dome",
+    address: "",
+    postalCode: "",
     city: "Amsterdam",
     country: "",
     startsAt: new Date("2026-12-05T19:00:00.000Z"),
@@ -135,16 +138,25 @@ describe("fromEvent", () => {
 });
 
 describe("parseLocation", () => {
-  it("handles full addresses, short forms and empty", () => {
-    expect(parseLocation("Ziggo Dome, De Passage 100, 1101 AX Amsterdam, Netherlands")).toEqual({
-      venue: "Ziggo Dome",
-      city: "Amsterdam",
-      country: "Netherlands",
-    });
-    expect(parseLocation("Paradiso, Amsterdam")).toEqual({ venue: "Paradiso", city: "Amsterdam", country: "" });
-    expect(parseLocation("Paradiso, 1017 SG Amsterdam")).toEqual({ venue: "Paradiso", city: "Amsterdam", country: "" });
-    expect(parseLocation("Paradiso")).toEqual({ venue: "Paradiso", city: "", country: "" });
-    expect(parseLocation("")).toEqual({ venue: "", city: "", country: "" });
+  const place = (venue: string, address: string, postalCode: string, city: string, country: string) => ({ venue, address, postalCode, city, country });
+
+  it("splits venue, address, postal code, city and country", () => {
+    expect(parseLocation("Ziggo Dome, De Passage 100, 1101 AX Amsterdam, Netherlands")).toEqual(place("Ziggo Dome", "De Passage 100", "1101 AX", "Amsterdam", "Netherlands"));
+    expect(parseLocation("Glassalen i Tivoli, Vesterbrogade 3, 1630 KØBENHAVN V")).toEqual(place("Glassalen i Tivoli", "Vesterbrogade 3", "1630", "KØBENHAVN V", ""));
+    expect(parseLocation("Accor Arena, 8 Bd de Bercy, 75012 Paris, France")).toEqual(place("Accor Arena", "8 Bd de Bercy", "75012", "Paris", "France"));
+    expect(parseLocation("Paradiso, 1017 SG Amsterdam")).toEqual(place("Paradiso", "", "1017 SG", "Amsterdam", ""));
+  });
+
+  it("recognises country names in other spellings", () => {
+    expect(parseLocation("Paradiso, Amsterdam, Nederland")).toEqual(place("Paradiso", "", "", "Amsterdam", "Netherlands"));
+    expect(parseLocation("Paradiso, Weteringschans 6, Amsterdam, The Netherlands")).toEqual(place("Paradiso", "Weteringschans 6", "", "Amsterdam", "Netherlands"));
+  });
+
+  it("handles short forms and empty", () => {
+    expect(parseLocation("Paradiso, Amsterdam")).toEqual(place("Paradiso", "", "", "Amsterdam", ""));
+    expect(parseLocation("Ziggo Dome, Amsterdam, NL")).toEqual(place("Ziggo Dome", "", "", "Amsterdam", "Netherlands"));
+    expect(parseLocation("Paradiso")).toEqual(place("Paradiso", "", "", "", ""));
+    expect(parseLocation("")).toEqual(place("", "", "", "", ""));
   });
 });
 
@@ -177,6 +189,10 @@ describe("eventArtist", () => {
 describe("mappedHash", () => {
   it("changes when notes change and ignores unmapped fields", () => {
     const c = concert();
+    expect(mappedHash({ ...c, address: "De Passage 100" })).not.toBe(mappedHash(c));
+    // Without an address the hash is what it was before the address fields existed, so nothing resyncs.
+    const before = JSON.stringify([c.artist, c.title, c.venue, c.city, c.country, c.startsAt.toISOString(), null, c.notes]);
+    expect(mappedHash(c)).toBe(createHash("sha256").update(before).digest("hex"));
     expect(mappedHash(c)).toMatch(/^[0-9a-f]{64}$/);
     const rated = concert({ rating: 5, status: "attended" });
     expect(mappedHash(c)).toBe(mappedHash(rated));

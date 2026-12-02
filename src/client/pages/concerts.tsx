@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { api, qs } from "../lib/api";
 import { STATUS_COLORS, STATUS_LABELS, type Concert, type Person } from "../types";
 import { NewConcertButton } from "../components/concert-form";
+import { COUNTRIES } from "../../shared/countries";
 import { useRedirectToPreferredView, ViewToggle } from "../components/view-toggle";
 import { Avatar, cx, Empty, Input, PageTitle, Select, Spinner } from "../ui";
 
@@ -30,7 +31,27 @@ function useStored<T extends string>(key: string, initial: T) {
   ] as const;
 }
 
-export function ConcertRow({ c }: { c: Concert }) {
+interface Places {
+  countries: { name: string; count: number }[];
+  cities: { name: string; country: string; count: number }[];
+  incomplete: number;
+}
+
+const known = new Set(COUNTRIES);
+/** What's missing from a concert's location, for the "incomplete location" filter. Mirrors the server's check. */
+export function missingPlace(c: Concert): string[] {
+  const missing: string[] = [];
+  if (!c.venue) missing.push("venue");
+  if (!c.address) missing.push("address");
+  if (!c.postalCode) missing.push("postal code");
+  if (!c.city) missing.push("city");
+  if (!c.country) missing.push("country");
+  else if (!known.has(c.country)) missing.push(`unknown country “${c.country}”`);
+  return missing;
+}
+
+export function ConcertRow({ c, showMissing = false }: { c: Concert; showMissing?: boolean }) {
+  const missing = showMissing ? missingPlace(c) : [];
   const d = new Date(c.startsAt);
   return (
     <Link
@@ -50,6 +71,7 @@ export function ConcertRow({ c }: { c: Concert }) {
         <div className="truncate text-sm text-zinc-400">
           {[c.venue, c.city].filter(Boolean).join(", ")} ·{" "}
           {d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
+          {missing.length > 0 && <span className="ml-2 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs text-amber-300">Missing: {missing.join(", ")}</span>}
           {c.status !== "planned" && (
             <span
               className="ml-2 rounded px-1.5 py-0.5 text-xs"
@@ -80,11 +102,19 @@ export function ConcertsPage() {
   const [status, setStatus] = useState("");
   const [year, setYear] = useState("");
   const [person, setPerson] = useState("");
+  const [country, setCountry] = useState("");
+  const [city, setCity] = useState("");
+  const [incomplete, setIncomplete] = useState(false);
   const { data: people } = useQuery({ queryKey: ["people"], queryFn: () => api.get<Person[]>("/people") });
+  const { data: places } = useQuery({ queryKey: ["concerts", "places"], queryFn: () => api.get<Places>("/concerts/places") });
+  // Fixing locations is about every concert, so that filter covers upcoming and past together.
+  const when = incomplete ? undefined : tab;
+  const place = incomplete ? "incomplete" : undefined;
   const { data, isLoading } = useQuery({
-    queryKey: ["concerts", { tab, q, status, year, person }],
-    queryFn: () => api.get<Concert[]>(`/concerts${qs({ when: tab, q, status, year, person })}`),
+    queryKey: ["concerts", { when, q, status, year, person, country, city, place }],
+    queryFn: () => api.get<Concert[]>(`/concerts${qs({ when, q, status, year, person, country, city, place })}`),
   });
+  const cities = (places?.cities ?? []).filter((c) => !country || c.country.toLowerCase() === country.toLowerCase());
 
   const groups = useMemo(() => {
     const m = new Map<string, Concert[]>();
@@ -114,15 +144,18 @@ export function ConcertsPage() {
             <button
               key={t}
               role="tab"
-              aria-selected={tab === t}
-              onClick={() => setTab(t)}
-              className={cx("rounded-md px-3 py-1 text-sm capitalize", tab === t ? "bg-zinc-700 text-white" : "text-zinc-400")}
+              aria-selected={!incomplete && tab === t}
+              onClick={() => {
+                setTab(t);
+                setIncomplete(false);
+              }}
+              className={cx("rounded-md px-3 py-1 text-sm capitalize", !incomplete && tab === t ? "bg-zinc-700 text-white" : "text-zinc-400")}
             >
               {t}
             </button>
           ))}
         </div>
-        <Input className="min-w-48 flex-1 sm:max-w-xs" type="search" placeholder="Search artist, venue, city" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search" />
+        <Input className="min-w-48 flex-1 sm:max-w-xs" type="search" placeholder="Search artist, venue, address, city" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search" />
         <Select className="w-auto" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
           <option value="">Any status</option>
           {Object.entries(STATUS_LABELS).map(([v, l]) => (
@@ -147,11 +180,57 @@ export function ConcertsPage() {
             ))}
           </Select>
         )}
+        {!!places?.countries.length && (
+          <Select
+            className="w-auto"
+            value={country}
+            onChange={(e) => {
+              setCountry(e.target.value);
+              setCity("");
+            }}
+            aria-label="Country"
+          >
+            <option value="">Any country</option>
+            {places.countries.map((c) => (
+              <option key={c.name} value={c.name}>
+                {c.name} ({c.count})
+              </option>
+            ))}
+          </Select>
+        )}
+        {!!cities.length && (
+          <Select className="w-auto" value={city} onChange={(e) => setCity(e.target.value)} aria-label="City">
+            <option value="">Any city</option>
+            {cities.map((c) => (
+              <option key={c.name} value={c.name}>
+                {c.name} ({c.count})
+              </option>
+            ))}
+          </Select>
+        )}
+        {(!!places?.incomplete || incomplete) && (
+          <button
+            type="button"
+            aria-pressed={incomplete}
+            onClick={() => setIncomplete(!incomplete)}
+            className={cx(
+              "rounded-lg border px-3 py-2 text-sm",
+              incomplete ? "border-amber-400 bg-amber-500/15 text-amber-200" : "border-zinc-700 text-zinc-400 hover:text-zinc-200",
+            )}
+          >
+            Incomplete location ({places?.incomplete ?? 0})
+          </button>
+        )}
       </div>
+      {incomplete && (
+        <p className="mb-4 text-sm text-zinc-400">
+          Upcoming and past concerts with a missing venue, address, postal code, city or country, or a country that isn't in the list. Open one and use Edit to fix it.
+        </p>
+      )}
       {isLoading ? (
         <Spinner />
       ) : !groups.length ? (
-        <Empty>{tab === "upcoming" ? "No upcoming concerts. Add the next one!" : "Nothing here yet."}</Empty>
+        <Empty>{incomplete ? "Every location is complete." : tab === "upcoming" ? "No upcoming concerts. Add the next one!" : "Nothing here yet."}</Empty>
       ) : (
         <div className="space-y-6">
           {groups.map(([month, list]) => (
@@ -159,7 +238,7 @@ export function ConcertsPage() {
               <h2 className="mb-1 px-3 text-sm font-semibold uppercase tracking-wide text-zinc-500">{month}</h2>
               <div className="divide-y divide-zinc-900">
                 {list.map((c) => (
-                  <ConcertRow key={c.id} c={c} />
+                  <ConcertRow key={c.id} c={c} showMissing={incomplete} />
                 ))}
               </div>
             </section>

@@ -9,6 +9,7 @@ import { createApp } from "./app.js";
 import { VolumeStorage, type Storage } from "./lib/storage.js";
 import { PgBossJobs, type Jobs } from "./lib/jobs.js";
 import { makeThumbnails } from "./domain/photos.js";
+import { repairPlaces } from "./domain/places.js";
 import { createNotifier } from "./domain/notifications.js";
 import { SettingsStore, ssoReady } from "./settings.js";
 import { FetchGoogleCalendar, type GoogleCalendarApi } from "./gcal/google.js";
@@ -69,6 +70,8 @@ export async function createServices(config: Config, overrides: ServiceOverrides
   if (config.ADMIN_EMAILS.length) {
     await db.update(users).set({ role: "admin" }).where(inArray(users.email, config.ADMIN_EMAILS));
   }
+  const repaired = await repairPlaces(db);
+  if (repaired) console.log(`Split address and country of ${repaired} concert(s) stored before concerts had an address`);
 
   const gcal = createGcal({ db, config, settings, jobs, google: overrides.google ?? new FetchGoogleCalendar() });
 

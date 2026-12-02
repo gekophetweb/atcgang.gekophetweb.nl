@@ -110,6 +110,8 @@ export const concerts = pgTable(
     artist: text().notNull(),
     title: text(),
     venue: text().notNull().default(""),
+    address: text().notNull().default(""),
+    postalCode: text().notNull().default(""),
     city: text().notNull().default(""),
     country: text().notNull().default(""),
     startsAt: ts().notNull(),

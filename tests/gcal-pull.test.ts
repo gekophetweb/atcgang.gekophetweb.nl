@@ -266,7 +266,7 @@ describe("google calendar pull", () => {
     fake.userEdits("cal", events()[0]!.id, { location: "Paradiso, Amsterdam", updated: future(1) });
     await sync(anna);
     expect((await list(anna))[0]!.venue).toBe("Ziggo Dome");
-    expect(events()[0]!.location).toBe("Ziggo Dome, Amsterdam, NL");
+    expect(events()[0]!.location).toBe("Ziggo Dome, Amsterdam, Netherlands");
   });
 
   it("deleting an upcoming owned event cancels the concert", async () => {
@@ -452,7 +452,7 @@ describe("google calendar pull", () => {
     fake.userAdds("cal", { ...old!, status: "confirmed", location: "Paradiso, Amsterdam" });
     await sync(anna);
     expect(await links()).toMatchObject([{ concertId: c.id, eventId: old!.id, removedByUser: false }]);
-    expect(events()).toMatchObject([{ id: old!.id, location: "Ziggo Dome, Amsterdam, NL" }]);
+    expect(events()).toMatchObject([{ id: old!.id, location: "Ziggo Dome, Amsterdam, Netherlands" }]);
     expect((await list(anna))[0]!.venue).toBe("Ziggo Dome");
   });
 

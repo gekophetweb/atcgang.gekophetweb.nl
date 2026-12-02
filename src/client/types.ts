@@ -36,6 +36,8 @@ export interface Concert {
   artist: string;
   title: string | null;
   venue: string;
+  address: string;
+  postalCode: string;
   city: string;
   country: string;
   startsAt: string;

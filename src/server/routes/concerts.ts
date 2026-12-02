@@ -7,6 +7,7 @@ import {
   acceptInvite,
   concertFilters,
   concertInput,
+  concertPlaces,
   concertPatch,
   createConcert,
   createInvite,
@@ -26,6 +27,7 @@ import { concertStats, validTimeZone, validYear } from "../domain/stats.js";
 import { inviteMail } from "../mail-templates.js";
 import { concerts } from "../db/schema.js";
 import { requireConcertRole } from "../access.js";
+import { formatLocation } from "../../shared/countries.js";
 
 export function concertRoutes(deps: AppDeps) {
   const { db, config, mailer, storage } = deps;
@@ -35,6 +37,8 @@ export function concertRoutes(deps: AppDeps) {
     const f = concertFilters.parse(c.req.query());
     return c.json(await listConcerts(db, currentUser(c).id, f));
   });
+
+  r.get("/concerts/places", async (c) => c.json(await concertPlaces(db, currentUser(c).id)));
 
   r.post("/concerts", async (c) => {
     const input = concertInput.parse(await c.req.json());
@@ -78,7 +82,7 @@ export function concertRoutes(deps: AppDeps) {
       start: k!.startsAt,
       end: k!.endsAt,
       summary: k!.title ? `${k!.artist} – ${k!.title}` : k!.artist,
-      location: [k!.venue, k!.city, k!.country].filter(Boolean).join(", "),
+      location: formatLocation(k!),
       description: [k!.ticketInfo, k!.setlistUrl, k!.notes].filter(Boolean).join("\n\n"),
       url: `${config.BASE_URL}/concerts/${k!.id}`,
       cancelled: k!.status === "cancelled",

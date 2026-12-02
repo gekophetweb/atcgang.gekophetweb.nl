@@ -118,7 +118,7 @@ describe("concerts CRUD and privacy", () => {
     const anna = await user(s, "anna@example.com");
     const c = await create(anna.api, { status: "attending", notes: "Front row" });
     const res = await anna.api.patch(`/api/concerts/${c.id}`, { rating: 4 });
-    expect(await res.json()).toMatchObject({ rating: 4, status: "attending", notes: "Front row", venue: "Ziggo Dome", city: "Amsterdam", country: "NL" });
+    expect(await res.json()).toMatchObject({ rating: 4, status: "attending", notes: "Front row", venue: "Ziggo Dome", city: "Amsterdam", country: "Netherlands" });
   });
 
   it("limits how many concerts a new account adds per day", async () => {
@@ -138,7 +138,7 @@ describe("concerts CRUD and privacy", () => {
     expect(body).toContain("DTSTART:20270115T193000Z");
     expect(body).toContain("DTEND:20270115T223000Z");
     expect(body).toContain("SUMMARY:Foo Fighters");
-    expect(body).toContain("LOCATION:Ziggo Dome\\, Amsterdam\\, NL");
+    expect(body).toContain("LOCATION:Ziggo Dome\\, Amsterdam\\, Netherlands");
     expect(body).toContain("earplugs\\, please\\; really");
     expect(body.split("\r\n").every((l) => Buffer.byteLength(l) <= 75)).toBe(true);
   });
